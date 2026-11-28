@@ -136,49 +136,76 @@ def get_road_route(start: Tuple[float, float], end: Tuple[float, float]) -> Tupl
 # ---------------------------------------------------------------------------
 
 DATA_FILE = Path(__file__).with_name("carpool_data.json")
+APP_STATE_TABLE = "app_state"
+
+
+def _supabase_settings() -> Tuple[str, str]:
+    """Получает Supabase URL и anon key из Streamlit Secrets."""
+    try:
+        return str(st.secrets.get("SUPABASE_URL", "")).rstrip("/"), str(st.secrets.get("SUPABASE_ANON_KEY", ""))
+    except Exception:
+        return "", ""
+
+
+def _supabase_headers(url: str, key: str, prefer: str = "") -> Dict[str, str]:
+    headers = {"apikey": key, "Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    if prefer:
+        headers["Prefer"] = prefer
+    return headers
 
 
 def load_shared_data() -> Dict:
-    """Загружает общее состояние из JSON-файла или возвращает пустое."""
-    defaults = {
-        "active_requests": [],
-        "next_request_id": 1,
-        "chats": {},
-        "chat_participants": {},
-        "typing": {},
-    }
+    """Читает единое состояние из Supabase; локальный JSON — запасной вариант."""
+    defaults = {"active_requests": [], "next_request_id": 1, "chats": {}, "chat_participants": {}, "typing": {}}
+    url, key = _supabase_settings()
+    if url and key and requests is not None:
+        try:
+            response = requests.get(f"{url}/rest/v1/{APP_STATE_TABLE}?id=eq.1&select=data&limit=1", headers=_supabase_headers(url, key), timeout=10)
+            response.raise_for_status()
+            rows = response.json()
+            if rows:
+                data = rows[0].get("data", {})
+                for name, value in defaults.items():
+                    data.setdefault(name, value)
+                return data
+        except Exception as exc:
+            st.warning(f"Не удалось загрузить данные из Supabase: {exc}")
     try:
         if DATA_FILE.exists():
             with DATA_FILE.open("r", encoding="utf-8") as file:
                 data = json.load(file)
-            for key, value in defaults.items():
-                data.setdefault(key, value)
+            for name, value in defaults.items():
+                data.setdefault(name, value)
             return data
-    except (OSError, json.JSONDecodeError) as exc:
-        st.warning(f"Не удалось прочитать общее хранилище: {exc}")
+    except (OSError, json.JSONDecodeError):
+        pass
     return defaults
 
 
 def save_shared_data() -> None:
-    """Сохраняет общие заявки и чаты в UTF-8 JSON атомарной заменой файла."""
-    data = {
-        "active_requests": st.session_state.active_requests,
-        "next_request_id": st.session_state.next_request_id,
-        "chats": st.session_state.chats,
-        "chat_participants": st.session_state.chat_participants,
-        "typing": st.session_state.get("typing", {}),
-    }
+    """Сохраняет заявки, чаты и статусы в Supabase, локально — при отсутствии подключения."""
+    data = {"active_requests": st.session_state.active_requests, "next_request_id": st.session_state.next_request_id,
+            "chats": st.session_state.chats, "chat_participants": st.session_state.chat_participants,
+            "typing": st.session_state.get("typing", {})}
+    url, key = _supabase_settings()
+    if url and key and requests is not None:
+        try:
+            response = requests.post(f"{url}/rest/v1/{APP_STATE_TABLE}?on_conflict=id", headers=_supabase_headers(url, key, "resolution=merge-duplicates,return=minimal"),
+                                    json={"id": 1, "data": data, "updated_at": datetime.now().isoformat()}, timeout=10)
+            response.raise_for_status()
+            return
+        except Exception as exc:
+            st.error(f"Supabase не сохранил данные: {exc}")
     try:
-        temporary_file = DATA_FILE.with_suffix(".tmp")
-        with temporary_file.open("w", encoding="utf-8") as file:
+        temp = DATA_FILE.with_suffix(".tmp")
+        with temp.open("w", encoding="utf-8") as file:
             json.dump(data, file, ensure_ascii=False, indent=2)
-        temporary_file.replace(DATA_FILE)
+        temp.replace(DATA_FILE)
     except OSError as exc:
-        st.error(f"Не удалось сохранить общее хранилище: {exc}")
+        st.error(f"Не удалось сохранить данные: {exc}")
 
 
 def refresh_shared_data() -> None:
-    """Загружает актуальные общие данные перед отрисовкой страницы."""
     data = load_shared_data()
     st.session_state.active_requests = data["active_requests"]
     st.session_state.next_request_id = data["next_request_id"]
@@ -230,6 +257,9 @@ def create_request(
     origin_coords: Tuple[float, float],
     destination: str,
     free_seats: int,
+    vehicle_make: str,
+    vehicle_color: str,
+    vehicle_plate: str,
 ) -> Dict:
     """Создаёт заявку водителя, сохраняет её в session_state и возвращает."""
     request_id = st.session_state.next_request_id
@@ -248,6 +278,10 @@ def create_request(
         "destination": destination,
         "destination_coords": [float(destination_coords[0]), float(destination_coords[1])],
         "free_seats": int(free_seats),
+        "vehicle_make": vehicle_make.strip(),
+        "vehicle_color": vehicle_color.strip(),
+        "vehicle_plate": vehicle_plate.strip().upper(),
+        "closed": False,
         "path": path,
         "road_route_found": road_route_found,
         "passengers": [],
@@ -319,14 +353,6 @@ def send_chat_message(chat_key: str, sender: str, sender_id: str, text: str) -> 
 # 4. Отображение карты и маршрута
 # ---------------------------------------------------------------------------
 
-def _supabase_settings() -> Tuple[str, str]:
-    'Публичные настройки Supabase для синхронизации геопозиции.'
-    try:
-        return str(st.secrets.get("SUPABASE_URL", "")).rstrip("/"), str(st.secrets.get("SUPABASE_ANON_KEY", ""))
-    except Exception:
-        return "", ""
-
-
 def render_route_map(
     request: Dict,
     map_key: str,
@@ -362,7 +388,7 @@ def render_route_map(
     map_html = r'''<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
-*{box-sizing:border-box}html,body{margin:0;padding:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#142033;background:#fff}.toolbar{display:flex;gap:8px;margin:0 0 9px;flex-wrap:wrap}.toolbar input{flex:1;min-width:170px}.toolbar input,.toolbar button{min-height:46px;border:1px solid #cbd5e1;border-radius:12px;padding:10px 13px;font-size:16px}.toolbar button{background:#1769e0;color:white;border:0;font-weight:650;cursor:pointer}.toolbar button.secondary{background:#eef4ff;color:#174ea6}.toolbar button:disabled{opacity:.55}#map{height:clamp(360px,58vh,620px);width:100%;border-radius:16px;overflow:hidden;border:1px solid #dbe3ee}.status{font-size:13px;color:#526174;padding:8px 3px;line-height:1.4}.leaflet-control-attribution{font-size:10px!important}@media(max-width:520px){.toolbar{display:grid;grid-template-columns:1fr}.toolbar input,.toolbar button{width:100%;min-height:48px}#map{height:58vh;min-height:350px;border-radius:13px}}
+*{box-sizing:border-box}html,body{margin:0;padding:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#142033;background:#fff}.toolbar{display:flex;gap:8px;margin:0 0 9px;flex-wrap:wrap}.toolbar input{flex:1;min-width:170px}.toolbar input,.toolbar button{min-height:46px;border:1px solid #cbd5e1;border-radius:12px;padding:10px 13px;font-size:16px}.toolbar button{background:#1769e0;color:white;border:0;font-weight:650;cursor:pointer}.toolbar button.secondary{background:#eef4ff;color:#174ea6}.toolbar button:disabled{opacity:.55}#map{height:clamp(360px,58vh,620px);width:100%;border-radius:16px;overflow:hidden;border:1px solid #dbe3ee}.status{font-size:13px;color:#526174;padding:8px 3px;line-height:1.4}.leaflet-control-attribution{font-size:10px!important}.leaflet-control-attribution .leaflet-attribution-flag{display:none!important}@media(max-width:520px){.toolbar{display:grid;grid-template-columns:1fr}.toolbar input,.toolbar button{width:100%;min-height:48px}#map{height:58vh;min-height:350px;border-radius:13px}}
 </style></head><body>
 <div class="toolbar"><button id="locate" type="button">◎ Моё местоположение</button><button id="track" type="button" class="secondary" style="display:none">Включить геолокацию</button></div>
 <div id="map" role="application" aria-label="Карта маршрута"></div><div class="status" id="status" aria-live="polite">Карта готова</div>
@@ -402,7 +428,13 @@ def render_request_card(request: Dict, passenger_view: bool = False) -> None:
     with st.container(border=True):
         st.markdown(f"**Заявка #{request['id']}**")
         st.write(f"**Маршрут:** {request['origin']} → {destination_label(request['destination'])}")
+        if request.get("closed", False):
+            st.caption("Заявка закрыта водителем")
+            return
         st.write(f"**Свободных мест:** {request['free_seats']}")
+        car = " · ".join(part for part in [request.get("vehicle_color", ""), request.get("vehicle_make", ""), request.get("vehicle_plate", "")] if part)
+        if car:
+            st.write(f"**Автомобиль:** {car}")
 
         has_joined = st.session_state.current_user_id in request.get("passengers", [])
         if passenger_view:
@@ -455,7 +487,7 @@ def render_request_card(request: Dict, passenger_view: bool = False) -> None:
 
 def render_active_requests(passenger_view: bool = False) -> None:
     """Выводит общий список активных заявок с понятным пустым состоянием."""
-    requests = st.session_state.active_requests
+    requests = [r for r in st.session_state.active_requests if not r.get("closed", False)] if passenger_view else st.session_state.active_requests
     if not requests:
         st.info("Активных заявок пока нет. Войдите в роль водителя и создайте первую заявку.")
         return
@@ -647,8 +679,11 @@ def render_driver_page() -> None:
 
     with st.form("create_request_form", clear_on_submit=False):
         destination = st.selectbox("Куда едете?", DESTINATIONS, format_func=destination_label)
+        vehicle_make = st.text_input("Марка и модель автомобиля", placeholder="Например, Toyota Camry", max_chars=50)
+        vehicle_color = st.text_input("Цвет автомобиля", placeholder="Например, белый", max_chars=30)
+        vehicle_plate = st.text_input("Государственный номер", placeholder="А123ВС 161", max_chars=15)
         free_seats = st.slider("Количество свободных мест", min_value=1, max_value=4, value=3)
-        submitted = st.form_submit_button("Создать заявку", use_container_width=True, disabled=gps_coords is None)
+        submitted = st.form_submit_button("Создать заявку", use_container_width=True, disabled=gps_coords is None or not vehicle_make.strip() or not vehicle_color.strip() or not vehicle_plate.strip())
 
     if submitted and gps_coords is not None:
         try:
@@ -657,6 +692,9 @@ def render_driver_page() -> None:
                 origin_coords=gps_coords,
                 destination=destination,
                 free_seats=free_seats,
+                vehicle_make=vehicle_make,
+                vehicle_color=vehicle_color,
+                vehicle_plate=vehicle_plate,
             )
             if not request["road_route_found"]:
                 st.warning("Заявка создана, но сервис дорожных маршрутов временно недоступен. На карте показана прямая линия.")
@@ -679,6 +717,13 @@ def render_driver_page() -> None:
     else:
         for request in reversed(own_requests):
             render_request_card(request, passenger_view=False)
+            if not request.get("closed", False):
+                if st.button("Закрыть заявку", key=f"close_request_{request['id']}", type="secondary", use_container_width=True):
+                    request["closed"] = True
+                    request["closed_at"] = datetime.now().isoformat()
+                    save_shared_data()
+                    st.success("Заявка закрыта и больше не отображается пассажирам.")
+                    st.rerun()
 
     st.divider()
     render_live_chat_section()
@@ -706,7 +751,8 @@ def render_passenger_page() -> None:
     matching_count = sum(
         1
         for request in st.session_state.active_requests
-        if request["destination"] == st.session_state.target_university
+        if not request.get("closed", False)
+        and request["destination"] == st.session_state.target_university
         and request["free_seats"] > 0
     )
     st.caption(f"Подходящих заявок со свободными местами: {matching_count}")
