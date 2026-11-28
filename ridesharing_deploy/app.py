@@ -3,7 +3,7 @@
 # Запуск: streamlit run app.py
 #
 # Примечание:
-# - Данные хранятся в st.session_state и доступны только в рамках одной сессии браузера.
+# - Общие заявки и чаты синхронизируются через Supabase (при заданном Project URL).
 # - Координаты пунктов назначения в Ростове-на-Дону заданы в DESTINATION_COORDS; часть точек ориентировочная.
 # - Карта отображается через Leaflet в HTML-компоненте; отдельный пакет leafmap не нужен.
 # - Чат и ввод сообщений реализованы средствами Streamlit.
@@ -139,16 +139,33 @@ DATA_FILE = Path(__file__).with_name("carpool_data.json")
 APP_STATE_TABLE = "app_state"
 
 
+# Publishable key предназначен для публичного клиента; права доступа ограничиваются RLS.
+# Project URL проекта задан по предоставленной пользователем ссылке.
+SUPABASE_PROJECT_URL = "https://rojvogowcrrrlrawkavm.supabase.co"
+SUPABASE_PUBLISHABLE_KEY = "sb_publishable_Xm0mrIriiVRiO1strESy6Q_6HX4BGWa"
+
+
 def _supabase_settings() -> Tuple[str, str]:
-    """Получает Supabase URL и anon key из Streamlit Secrets."""
+    """Получает Supabase Project URL и publishable/anon key из Secrets или окружения."""
     try:
-        return str(st.secrets.get("SUPABASE_URL", "")).rstrip("/"), str(st.secrets.get("SUPABASE_ANON_KEY", ""))
+        url = str(st.secrets.get("SUPABASE_URL", os.environ.get("SUPABASE_URL", SUPABASE_PROJECT_URL))).rstrip("/")
+        # Принимаем и Project URL, и ссылку на REST endpoint (/rest/v1/).
+        url = url.removesuffix("/rest/v1")
+        key = str(st.secrets.get(
+            "SUPABASE_ANON_KEY",
+            os.environ.get("SUPABASE_ANON_KEY", SUPABASE_PUBLISHABLE_KEY),
+        ))
+        return url, key
     except Exception:
-        return "", ""
+        return (
+            str(os.environ.get("SUPABASE_URL", SUPABASE_PROJECT_URL)).rstrip("/").removesuffix("/rest/v1"),
+            str(os.environ.get("SUPABASE_ANON_KEY", SUPABASE_PUBLISHABLE_KEY)),
+        )
 
 
 def _supabase_headers(url: str, key: str, prefer: str = "") -> Dict[str, str]:
-    headers = {"apikey": key, "Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    headers = {"apikey": key, "Content-Type": "application/json"}
+    # Publishable keys (sb_publishable_...) are sent as apikey, not as a user JWT.
     if prefer:
         headers["Prefer"] = prefer
     return headers
@@ -683,27 +700,43 @@ def render_driver_page() -> None:
         vehicle_color = st.text_input("Цвет автомобиля", placeholder="Например, белый", max_chars=30)
         vehicle_plate = st.text_input("Государственный номер", placeholder="А123ВС 161", max_chars=15)
         free_seats = st.slider("Количество свободных мест", min_value=1, max_value=4, value=3)
-        submitted = st.form_submit_button("Создать заявку", use_container_width=True, disabled=gps_coords is None or not vehicle_make.strip() or not vehicle_color.strip() or not vehicle_plate.strip())
+        # Не отключаем кнопку по значениям полей формы: Streamlit передаёт их
+        # на сервер только при submit, поэтому такая проверка до отправки
+        # могла навсегда оставить кнопку неактивной.
+        submitted = st.form_submit_button("Создать заявку", use_container_width=True)
 
-    if submitted and gps_coords is not None:
-        try:
-            request = create_request(
-                driver_id=st.session_state.current_user_id,
-                origin_coords=gps_coords,
-                destination=destination,
-                free_seats=free_seats,
-                vehicle_make=vehicle_make,
-                vehicle_color=vehicle_color,
-                vehicle_plate=vehicle_plate,
-            )
-            if not request["road_route_found"]:
-                st.warning("Заявка создана, но сервис дорожных маршрутов временно недоступен. На карте показана прямая линия.")
-            else:
-                st.success(f"Заявка #{request['id']} создана! Маршрут построен от вашего GPS до выбранного пункта.")
-            st.session_state[f"show_map_{request['id']}"] = True
-            st.rerun()
-        except ValueError as exc:
-            st.error(str(exc))
+    if submitted:
+        missing_fields = []
+        if not vehicle_make.strip():
+            missing_fields.append("марку и модель автомобиля")
+        if not vehicle_color.strip():
+            missing_fields.append("цвет автомобиля")
+        if not vehicle_plate.strip():
+            missing_fields.append("государственный номер")
+        if missing_fields:
+            st.error("Заполните обязательные поля: " + ", ".join(missing_fields) + ".")
+        elif gps_coords is None:
+            st.error("Сначала определите местоположение в виджете геолокации выше и разрешите доступ браузеру. Затем нажмите «Создать заявку» ещё раз.")
+        else:
+            try:
+                request = create_request(
+                    driver_id=st.session_state.current_user_id,
+                    origin_coords=gps_coords,
+                    destination=destination,
+                    free_seats=free_seats,
+                    vehicle_make=vehicle_make,
+                    vehicle_color=vehicle_color,
+                    vehicle_plate=vehicle_plate,
+                )
+                if not request["road_route_found"]:
+                    st.warning("Заявка создана, но сервис дорожных маршрутов временно недоступен. На карте показана прямая линия.")
+                else:
+                    st.success(f"Заявка #{request['id']} создана! Маршрут построен от вашего GPS до выбранного пункта.")
+                st.session_state[f"show_map_{request['id']}"] = True
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Не удалось создать заявку: {exc}")
+
 
     st.divider()
     st.subheader("Ваши заявки")

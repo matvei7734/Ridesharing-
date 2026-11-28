@@ -13,7 +13,8 @@ Streamlit-сайт для поиска попутчиков. Маршрут во
 
 ```toml
 SUPABASE_URL = "https://ВАШ-ПРОЕКТ.supabase.co"
-SUPABASE_ANON_KEY = "ВАШ-PUBLIC-ANON-KEY"
+# Publishable key уже добавлен в app.py; при необходимости его можно переопределить:
+# SUPABASE_ANON_KEY = "sb_publishable_..."
 ```
 
 7. Сохраните настройки и перезапустите приложение.
@@ -48,5 +49,6 @@ streamlit run app.py
 
 ```toml
 SUPABASE_URL = "https://ВАШ-ПРОЕКТ.supabase.co"
-SUPABASE_ANON_KEY = "ВАШ-PUBLIC-ANON-KEY"
+# Publishable key уже добавлен в app.py; при необходимости его можно переопределить:
+# SUPABASE_ANON_KEY = "sb_publishable_..."
 ```
