@@ -152,14 +152,17 @@ def _supabase_settings() -> Tuple[str, str]:
         # Принимаем и Project URL, и ссылку на REST endpoint (/rest/v1/).
         url = url.removesuffix("/rest/v1")
         key = str(st.secrets.get(
-            "SUPABASE_ANON_KEY",
-            os.environ.get("SUPABASE_ANON_KEY", SUPABASE_PUBLISHABLE_KEY),
+            "SUPABASE_PUBLISHABLE_KEY",
+            st.secrets.get("SUPABASE_ANON_KEY", os.environ.get(
+                "SUPABASE_PUBLISHABLE_KEY",
+                os.environ.get("SUPABASE_ANON_KEY", SUPABASE_PUBLISHABLE_KEY),
+            )),
         ))
         return url, key
     except Exception:
         return (
             str(os.environ.get("SUPABASE_URL", SUPABASE_PROJECT_URL)).rstrip("/").removesuffix("/rest/v1"),
-            str(os.environ.get("SUPABASE_ANON_KEY", SUPABASE_PUBLISHABLE_KEY)),
+            str(os.environ.get("SUPABASE_PUBLISHABLE_KEY", os.environ.get("SUPABASE_ANON_KEY", SUPABASE_PUBLISHABLE_KEY))),
         )
 
 
@@ -178,7 +181,9 @@ def load_shared_data() -> Dict:
     if url and key and requests is not None:
         try:
             response = requests.get(f"{url}/rest/v1/{APP_STATE_TABLE}?id=eq.1&select=data&limit=1", headers=_supabase_headers(url, key), timeout=10)
-            response.raise_for_status()
+            if not response.ok:
+                detail = response.text[:1200] or response.reason
+                raise RuntimeError(f"HTTP {response.status_code}: {detail}")
             rows = response.json()
             if rows:
                 data = rows[0].get("data", {})
@@ -209,7 +214,9 @@ def save_shared_data() -> None:
         try:
             response = requests.post(f"{url}/rest/v1/{APP_STATE_TABLE}?on_conflict=id", headers=_supabase_headers(url, key, "resolution=merge-duplicates,return=minimal"),
                                     json={"id": 1, "data": data, "updated_at": datetime.now().isoformat()}, timeout=10)
-            response.raise_for_status()
+            if not response.ok:
+                detail = response.text[:1200] or response.reason
+                raise RuntimeError(f"HTTP {response.status_code}: {detail}")
             return
         except Exception as exc:
             st.error(f"Supabase не сохранил данные: {exc}")

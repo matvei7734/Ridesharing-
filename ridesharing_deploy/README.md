@@ -52,3 +52,15 @@ SUPABASE_URL = "https://ВАШ-ПРОЕКТ.supabase.co"
 # Publishable key уже добавлен в app.py; при необходимости его можно переопределить:
 # SUPABASE_ANON_KEY = "sb_publishable_..."
 ```
+
+
+## Если появляется ошибка 401 Unauthorized
+
+401 обычно означает, что API key не принят Supabase (неверный ключ, ключ от другого проекта или старое значение в Streamlit Secrets). Проверьте Supabase → Project Settings → API Keys и скопируйте именно Publishable key (`sb_publishable_...`) для проекта `rojvogowcrrrlrawkavm`. В Streamlit → App → Settings → Secrets задайте:
+
+```toml
+SUPABASE_URL = "https://rojvogowcrrrlrawkavm.supabase.co"
+SUPABASE_PUBLISHABLE_KEY = "sb_publishable_ВАШ_АКТУАЛЬНЫЙ_КЛЮЧ"
+```
+
+Если там задан `SUPABASE_ANON_KEY`, удалите старое/неверное значение либо замените его тем же актуальным ключом. После сохранения перезапустите приложение. Обновлённая версия показывает тело ответа Supabase, чтобы отличить неверный API key от ошибки таблицы или RLS. Не используйте `service_role`/secret key в браузере или GitHub.
