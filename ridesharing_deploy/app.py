@@ -385,11 +385,27 @@ def respond_to_request(request: Dict, passenger_id: str, target: str) -> Optiona
         return None
 
     chat_key = get_chat_key(request["id"], passenger_id)
+    if passenger_id in request.get("passengers", []):
+        return chat_key
+    # Если пассажир ранее отказался, но решил вернуться, используем прежний чат
+    # и снова резервируем место, не создавая дубликат диалога.
     if chat_key in st.session_state.chats:
+        request["free_seats"] -= 1
+        request.setdefault("passengers", []).append(passenger_id)
+        participants = st.session_state.chat_participants.setdefault(chat_key, {
+            "request_id": request["id"],
+            "driver_id": request["driver_id"],
+            "passenger_id": passenger_id,
+            "driver_name": get_user_display_name(request["driver_id"]),
+            "passenger_name": get_user_display_name(passenger_id),
+        })
+        participants["cancelled"] = False
+        participants.pop("cancelled_at", None)
+        save_shared_data()
         return chat_key
 
     request["free_seats"] -= 1
-    request["passengers"].append(passenger_id)
+    request.setdefault("passengers", []).append(passenger_id)
     st.session_state.chats[chat_key] = [
         {
             "sender": "Система",
@@ -410,6 +426,24 @@ def respond_to_request(request: Dict, passenger_id: str, target: str) -> Optiona
     st.session_state.selected_chat_key = chat_key
     save_shared_data()
     return chat_key
+
+
+def cancel_passenger_response(request: Dict, passenger_id: str) -> bool:
+    """Отменяет место пассажира, возвращает его в свободные и сохраняет поездку."""
+    passengers = request.setdefault("passengers", [])
+    if passenger_id not in passengers:
+        return False
+    passengers.remove(passenger_id)
+    if not request.get("closed", False):
+        request["free_seats"] = int(request.get("free_seats", 0)) + 1
+    request.setdefault("cancelled_passengers", []).append(passenger_id)
+    chat_key = get_chat_key(request["id"], passenger_id)
+    participants = st.session_state.chat_participants.get(chat_key)
+    if participants:
+        participants["cancelled"] = True
+        participants["cancelled_at"] = datetime.now().isoformat()
+    save_shared_data()
+    return True
 
 
 def send_chat_message(chat_key: str, sender: str, sender_id: str, text: str) -> None:
@@ -523,24 +557,34 @@ def render_request_card(request: Dict, passenger_view: bool = False) -> None:
             matches = request["destination"] == target
             can_respond = matches and request["free_seats"] > 0 and not already_joined
 
-            if not matches:
-                st.caption(f"Не подходит: пункт назначения — {destination_label(request['destination'])}.")
-            elif already_joined:
-                st.caption("Вы уже откликнулись на эту заявку.")
-            elif request["free_seats"] <= 0:
-                st.caption("Свободных мест нет.")
+            if already_joined:
+                st.caption("Вы записаны на эту поездку. Маршрут и чат доступны ниже.")
+                if st.button(
+                    "Отказаться от поездки",
+                    key=f"cancel_join_{request['id']}_{current_user_id}",
+                    use_container_width=True,
+                    type="secondary",
+                ):
+                    if cancel_passenger_response(request, current_user_id):
+                        st.success("Вы отказались от поездки. Место снова доступно другим пассажирам.")
+                        st.rerun()
+            else:
+                if not matches:
+                    st.caption(f"Не подходит: пункт назначения — {destination_label(request['destination'])}.")
+                elif request["free_seats"] <= 0:
+                    st.caption("Свободных мест нет.")
 
-            if st.button(
-                "Откликнуться и открыть чат",
-                key=f"respond_{request['id']}_{current_user_id}",
-                disabled=not can_respond,
-                use_container_width=True,
-            ):
-                chat_key = respond_to_request(request, current_user_id, target)
-                if chat_key:
-                    st.session_state.last_response = chat_key
-                    st.success("Отклик принят. Для переписки откройте чат ниже.")
-                    st.rerun()
+                if st.button(
+                    "Откликнуться и открыть чат",
+                    key=f"respond_{request['id']}_{current_user_id}",
+                    disabled=not can_respond,
+                    use_container_width=True,
+                ):
+                    chat_key = respond_to_request(request, current_user_id, target)
+                    if chat_key:
+                        st.session_state.last_response = chat_key
+                        st.success("Отклик принят. Поездка добавлена в «Мои поездки».")
+                        st.rerun()
 
 
 def is_displayable_request(request: Dict) -> bool:
@@ -551,7 +595,9 @@ def is_displayable_request(request: Dict) -> bool:
     try:
         coords = request.get("origin_coords")
         seats = int(request.get("free_seats", 0))
-        return bool(coords and len(coords) == 2 and seats > 0 and request.get("destination_coords"))
+        # Заявка остаётся полноценной записью даже при нуле свободных мест:
+        # уже записавшиеся пассажиры должны видеть свою поездку и маршрут.
+        return bool(coords and len(coords) == 2 and seats >= 0 and request.get("destination_coords"))
     except (TypeError, ValueError):
         return False
 
@@ -559,7 +605,12 @@ def is_displayable_request(request: Dict) -> bool:
 def render_active_requests(passenger_view: bool = False) -> None:
     """Выводит только корректные активные заявки с понятным пустым состоянием."""
     requests = [r for r in st.session_state.active_requests
-                if is_displayable_request(r) and not r.get("closed", False) and not is_request_expired(r)]
+                if is_displayable_request(r) and not r.get("closed", False)
+                and not is_request_expired(r)
+                and (not passenger_view or (
+                    int(r.get("free_seats", 0)) > 0
+                    and st.session_state.current_user_id not in r.get("passengers", [])
+                ))]
     if not requests:
         st.info("Активных заявок пока нет. Войдите в роль водителя и создайте первую заявку.")
         return
@@ -850,6 +901,22 @@ def render_passenger_page() -> None:
         and request["free_seats"] > 0
     )
     st.caption(f"Подходящих заявок со свободными местами: {matching_count}")
+
+    # Принятые поездки выводятся отдельно от открытой ленты.
+    # Они остаются видимыми даже если последнее свободное место занято.
+    my_trips = [
+        r for r in st.session_state.active_requests
+        if is_displayable_request(r)
+        and not r.get("closed", False)
+        and not is_request_expired(r)
+        and st.session_state.current_user_id in r.get("passengers", [])
+    ]
+    st.subheader("Мои поездки")
+    if my_trips:
+        for trip in reversed(my_trips):
+            render_request_card(trip, passenger_view=True)
+    else:
+        st.info("Вы пока не записаны ни на одну поездку.")
 
     st.subheader("Активные заявки водителей")
     if st.button("Обновить список заявок", key="refresh_passenger_requests"):
