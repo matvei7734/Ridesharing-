@@ -10,7 +10,7 @@
 
 import json
 import html
-from datetime import datetime
+from datetime import datetime, timedelta
 import os
 import sys
 import uuid
@@ -175,7 +175,7 @@ def _supabase_headers(url: str, key: str, prefer: str = "") -> Dict[str, str]:
 
 def load_shared_data() -> Dict:
     """Читает единое состояние из Supabase; локальный JSON — запасной вариант."""
-    defaults = {"active_requests": [], "next_request_id": 1, "chats": {}, "chat_participants": {}, "typing": {}}
+    defaults = {"active_requests": [], "next_request_id": 1, "chats": {}, "chat_participants": {}, "typing": {}, "user_profiles": {}}
     url, key = _supabase_settings()
     if url and key and requests is not None:
         try:
@@ -205,7 +205,7 @@ def save_shared_data() -> None:
     """Сохраняет заявки, чаты и статусы в Supabase, локально — при отсутствии подключения."""
     data = {"active_requests": st.session_state.active_requests, "next_request_id": st.session_state.next_request_id,
             "chats": st.session_state.chats, "chat_participants": st.session_state.chat_participants,
-            "typing": st.session_state.get("typing", {})}
+            "typing": st.session_state.get("typing", {}), "user_profiles": st.session_state.get("user_profiles", {})}
     url, key = _supabase_settings()
     if url and key and requests is not None:
         try:
@@ -231,6 +231,18 @@ def refresh_shared_data() -> None:
     st.session_state.chats = data["chats"]
     st.session_state.chat_participants = data["chat_participants"]
     st.session_state.typing = data.get("typing", {})
+    st.session_state.user_profiles = data.get("user_profiles", {})
+    # Заявки в сервисе совместных поездок временные: убираем пустые и старые записи.
+    cleaned = [r for r in st.session_state.active_requests if is_displayable_request(r) and not r.get("closed", False) and not is_request_expired(r)]
+    if len(cleaned) != len(st.session_state.active_requests):
+        removed_ids = {str(r.get("id")) for r in st.session_state.active_requests if r not in cleaned}
+        st.session_state.active_requests = cleaned
+        # Не оставляем чаты, связанные с удалёнными/просроченными заявками.
+        for chat_key, meta in list(st.session_state.chat_participants.items()):
+            if str(meta.get("request_id")) in removed_ids:
+                st.session_state.chat_participants.pop(chat_key, None)
+                st.session_state.chats.pop(chat_key, None)
+        save_shared_data()
 
 
 # ---------------------------------------------------------------------------
@@ -262,6 +274,7 @@ def initialize_state() -> None:
         "chats": {},
         "chat_participants": {},
         "typing": {},
+        "user_profiles": {},
         "driver_request_ids": [],
         "selected_chat_key": None,
         "last_response": None,
@@ -269,6 +282,32 @@ def initialize_state() -> None:
     for key, value in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = value
+
+
+def get_user_display_name(user_id: str) -> str:
+    profiles = st.session_state.get("user_profiles", {})
+    name = str(profiles.get(str(user_id), "")).strip()
+    return name or f"Пользователь {str(user_id)[-5:]}"
+
+
+def save_current_user_profile(user_id: str, widget_key: str) -> None:
+    name = str(st.session_state.get(widget_key, "")).strip()[:40]
+    if name:
+        st.session_state.user_profiles[str(user_id)] = name
+        save_shared_data()
+
+
+def is_request_expired(request: Dict) -> bool:
+    """Скрывает заявки старше 24 часов, чтобы объявления не висели бесконечно."""
+    created = request.get("created_at")
+    if not created:
+        return True
+    try:
+        created_at = datetime.fromisoformat(str(created).replace("Z", "+00:00"))
+        now = datetime.now(created_at.tzinfo) if created_at.tzinfo else datetime.now()
+        return now - created_at > timedelta(hours=24)
+    except (TypeError, ValueError):
+        return True
 
 
 def create_user_id() -> str:
@@ -306,6 +345,7 @@ def create_request(
     request = {
         "id": request_id,
         "driver_id": driver_id,
+        "driver_name": get_user_display_name(driver_id),
         "created_at": datetime.now().isoformat(),
         "origin": "Текущее местоположение водителя",
         "origin_coords": [float(origin_coords[0]), float(origin_coords[1])],
@@ -356,7 +396,7 @@ def respond_to_request(request: Dict, passenger_id: str, target: str) -> Optiona
             "sender_id": "system",
             "text": (
                 f"Чат создан. Маршрут: {request['origin']} → "
-                f"{request['destination']}. ID водителя: {request['driver_id']}."
+                f"{request['destination']}. Водитель: {get_user_display_name(request['driver_id'])}."
             ),
         }
     ]
@@ -364,6 +404,8 @@ def respond_to_request(request: Dict, passenger_id: str, target: str) -> Optiona
         "request_id": request["id"],
         "driver_id": request["driver_id"],
         "passenger_id": passenger_id,
+        "driver_name": get_user_display_name(request["driver_id"]),
+        "passenger_name": get_user_display_name(passenger_id),
     }
     st.session_state.selected_chat_key = chat_key
     save_shared_data()
@@ -517,7 +559,7 @@ def is_displayable_request(request: Dict) -> bool:
 def render_active_requests(passenger_view: bool = False) -> None:
     """Выводит только корректные активные заявки с понятным пустым состоянием."""
     requests = [r for r in st.session_state.active_requests
-                if is_displayable_request(r) and not r.get("closed", False)]
+                if is_displayable_request(r) and not r.get("closed", False) and not is_request_expired(r)]
     if not requests:
         st.info("Активных заявок пока нет. Войдите в роль водителя и создайте первую заявку.")
         return
@@ -569,7 +611,7 @@ def submit_chat_message(chat_key: str, role: str, user_id: str, input_key: str) 
     """Отправляет сообщение и очищает поле через callback до перерисовки виджета."""
     new_text = str(st.session_state.get(input_key, ""))
     if new_text.strip():
-        send_chat_message(chat_key, role, user_id, new_text)
+        send_chat_message(chat_key, get_user_display_name(user_id), user_id, new_text)
         st.session_state[input_key] = ""
     set_typing_status(chat_key, user_id, False)
 
@@ -586,7 +628,8 @@ def render_chat(chat_key: str, role: str) -> None:
         st.markdown(f"**Чат по заявке #{request['id']}** — {request['origin']} → {destination_label(request['destination'])}")
 
     other_id = participants["passenger_id"] if role == "Водитель" else participants["driver_id"]
-    st.caption(f"Собеседник: {other_id} · ID чата: {chat_key}")
+    other_name = get_user_display_name(other_id)
+    st.caption(f"Собеседник: **{other_name}**")
     messages = st.session_state.chats.get(chat_key, [])
 
     with st.container(height=420, border=True, key=f"chat_messages_{chat_key}"):
@@ -594,7 +637,11 @@ def render_chat(chat_key: str, role: str) -> None:
             is_system = item.get("sender_id") == "system"
             is_user = item.get("sender_id") == st.session_state.current_user_id
             bubble_class = "system" if is_system else ("mine" if is_user else "theirs")
-            safe_sender = html.escape(str(item.get("sender", "Пользователь")))
+            sender_id = str(item.get("sender_id", ""))
+            sender_label = "Система" if is_system else (
+                st.session_state.user_profiles.get(sender_id) or item.get("sender") or get_user_display_name(sender_id)
+            )
+            safe_sender = html.escape(str(sender_label))
             safe_text = html.escape(str(item.get("text", ""))).replace("\\n", "<br>")
             time_label = html.escape(str(item.get("time") or ""))
             st.markdown(
@@ -673,7 +720,7 @@ def render_chat_section() -> None:
             ):
                 st.session_state.selected_chat_key = key
                 st.rerun()
-            st.caption(f"Собеседник: {other_id}")
+            st.caption(f"Собеседник: {get_user_display_name(other_id)}")
     with right:
         render_chat(selected_key, role)
 
@@ -1218,6 +1265,19 @@ def render_sidebar() -> None:
         st.markdown("---")
         st.write(f"**Ваш ID:** `{st.session_state.current_user_id}`")
         st.write(f"**Роль:** {st.session_state.current_role or 'не выбрана'}")
+        profile_widget_key = f"profile_name_input_{st.session_state.current_user_id}"
+        if profile_widget_key not in st.session_state:
+            st.session_state[profile_widget_key] = st.session_state.user_profiles.get(st.session_state.current_user_id, "")
+        st.text_input(
+            "Как вас показывать в чате?",
+            key=profile_widget_key,
+            placeholder="Например, Алексей",
+            max_chars=40,
+            on_change=save_current_user_profile,
+            args=(st.session_state.current_user_id, profile_widget_key),
+        )
+        if st.session_state.current_user_id not in st.session_state.user_profiles:
+            st.caption("Укажите имя — оно будет видно собеседнику вместо ID.")
         if st.button("Сменить пользователя", use_container_width=True):
             st.session_state.current_user_id = create_user_id()
             st.session_state.current_role = None
