@@ -31,3 +31,32 @@ drop policy if exists "public can publish driver locations" on public.driver_loc
 create policy "public can publish driver locations" on public.driver_locations for insert to anon, authenticated with check (true);
 drop policy if exists "public can update driver locations" on public.driver_locations;
 create policy "public can update driver locations" on public.driver_locations for update to anon, authenticated using (true) with check (true);
+
+
+-- Двусторонняя геолокация: одна актуальная точка на каждого участника поездки.
+create table if not exists public.trip_locations (
+  request_id text not null,
+  participant_id text not null,
+  role text not null check (role in ('driver', 'passenger')),
+  lat double precision not null,
+  lon double precision not null,
+  updated_at timestamptz not null default now(),
+  primary key (request_id, participant_id)
+);
+
+alter table public.trip_locations enable row level security;
+drop policy if exists "trip locations public read" on public.trip_locations;
+create policy "trip locations public read" on public.trip_locations
+  for select to anon, authenticated using (true);
+drop policy if exists "trip locations public insert" on public.trip_locations;
+create policy "trip locations public insert" on public.trip_locations
+  for insert to anon, authenticated with check (true);
+drop policy if exists "trip locations public update" on public.trip_locations;
+create policy "trip locations public update" on public.trip_locations
+  for update to anon, authenticated using (true) with check (true);
+grant usage on schema public to anon, authenticated;
+grant select, insert, update on public.trip_locations to anon, authenticated;
+
+-- Права для чтения/сохранения общей записи приложения (REST API role anon).
+grant usage on schema public to anon, authenticated;
+grant select, insert, update on public.app_state to anon, authenticated;

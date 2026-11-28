@@ -154,8 +154,7 @@ def _supabase_settings() -> Tuple[str, str]:
         key = str(st.secrets.get(
             "SUPABASE_PUBLISHABLE_KEY",
             st.secrets.get("SUPABASE_ANON_KEY", os.environ.get(
-                "SUPABASE_PUBLISHABLE_KEY",
-                os.environ.get("SUPABASE_ANON_KEY", SUPABASE_PUBLISHABLE_KEY),
+                "SUPABASE_PUBLISHABLE_KEY", os.environ.get("SUPABASE_ANON_KEY", SUPABASE_PUBLISHABLE_KEY)
             )),
         ))
         return url, key
@@ -181,9 +180,7 @@ def load_shared_data() -> Dict:
     if url and key and requests is not None:
         try:
             response = requests.get(f"{url}/rest/v1/{APP_STATE_TABLE}?id=eq.1&select=data&limit=1", headers=_supabase_headers(url, key), timeout=10)
-            if not response.ok:
-                detail = response.text[:1200] or response.reason
-                raise RuntimeError(f"HTTP {response.status_code}: {detail}")
+            response.raise_for_status()
             rows = response.json()
             if rows:
                 data = rows[0].get("data", {})
@@ -214,9 +211,7 @@ def save_shared_data() -> None:
         try:
             response = requests.post(f"{url}/rest/v1/{APP_STATE_TABLE}?on_conflict=id", headers=_supabase_headers(url, key, "resolution=merge-duplicates,return=minimal"),
                                     json={"id": 1, "data": data, "updated_at": datetime.now().isoformat()}, timeout=10)
-            if not response.ok:
-                detail = response.text[:1200] or response.reason
-                raise RuntimeError(f"HTTP {response.status_code}: {detail}")
+            response.raise_for_status()
             return
         except Exception as exc:
             st.error(f"Supabase не сохранил данные: {exc}")
@@ -243,12 +238,26 @@ def refresh_shared_data() -> None:
 # ---------------------------------------------------------------------------
 
 def initialize_state() -> None:
-    """Создаёт необходимые ключи session_state при первом запуске."""
+    """Создаёт состояние; ID и выбранная роль сохраняются в URL между перезагрузками."""
+    # Streamlit может создать новую серверную сессию после обновления страницы.
+    # Стабильный ID в query-параметре позволяет узнать того же пользователя снова.
+    try:
+        params = st.query_params
+        persistent_id = str(params.get("uid", "")).strip()
+        if not persistent_id or len(persistent_id) > 80:
+            persistent_id = f"user-{uuid.uuid4().hex}"
+            params["uid"] = persistent_id
+        role_param = str(params.get("role", "")).strip().lower()
+        persistent_role = {"driver": "Водитель", "passenger": "Пассажир"}.get(role_param)
+    except Exception:
+        persistent_id = f"user-{uuid.uuid4().hex[:8]}"
+        persistent_role = None
+
     defaults = {
         "active_requests": [],
         "next_request_id": 1,
-        "current_user_id": f"user-{uuid.uuid4().hex[:8]}",
-        "current_role": None,
+        "current_user_id": persistent_id,
+        "current_role": persistent_role,
         "target_university": DESTINATIONS[0],
         "chats": {},
         "chat_participants": {},
@@ -297,6 +306,7 @@ def create_request(
     request = {
         "id": request_id,
         "driver_id": driver_id,
+        "created_at": datetime.now().isoformat(),
         "origin": "Текущее местоположение водителя",
         "origin_coords": [float(origin_coords[0]), float(origin_coords[1])],
         "destination": destination,
@@ -377,70 +387,52 @@ def send_chat_message(chat_key: str, sender: str, sender_id: str, text: str) -> 
 # 4. Отображение карты и маршрута
 # ---------------------------------------------------------------------------
 
-def render_route_map(
-    request: Dict,
-    map_key: str,
-    passenger_view: bool = False,
-    live_tracking: bool = False,
-) -> None:
-    """Показывает опубликованный маршрут; GPS доступен только участнику поездки."""
+def render_route_map(request: Dict, map_key: str, passenger_view: bool = False, live_tracking: bool = False) -> None:
+    # Двусторонний обмен GPS между водителем и пассажирами.
     path = request.get("path") or []
     if not path:
         st.info("Маршрут пока не построен.")
         return
     supabase_url, supabase_key = _supabase_settings()
-    destination = request.get("destination", "")
-    destination_coords = request.get("destination_coords") or path[-1]
-    request_id = str(request.get("id", ""))
     driver_mode = not passenger_view
-    if driver_mode:
-        st.caption("Нажмите «Включить геолокацию», чтобы пассажир видел ваше движение на карте.")
-    elif live_tracking:
-        st.caption("Вы видите маршрут и последнюю переданную водителем геопозицию.")
+    current_user_id = str(st.session_state.get("current_user_id", ""))
+    participant_id = str(request.get("driver_id", "")) if driver_mode else current_user_id
+    participant_role = "driver" if driver_mode else "passenger"
+    counterpart_ids = list(request.get("passengers", [])) if driver_mode else [str(request.get("driver_id", ""))]
+    can_track = driver_mode or bool(live_tracking)
+    if not can_track:
+        st.caption("Предварительный просмотр маршрута. Чтобы видеть друг друга, сначала откликнитесь на заявку.")
+    elif driver_mode:
+        st.caption("Включите геолокацию, чтобы пассажиры видели ваше движение. Вы увидите пассажиров, которые тоже включили геолокацию.")
     else:
-        st.caption("Предварительный просмотр опубликованного маршрута. Точная геопозиция водителя скрыта.")
-    if driver_mode and (not supabase_url or not supabase_key):
-        st.warning("Онлайн-отслеживание включится после подключения Supabase.")
-    route_path = json.dumps(path, ensure_ascii=False)
-    destination_json = json.dumps([float(destination_coords[0]), float(destination_coords[1])])
-    origin_json = json.dumps(str(request.get("origin", "Точка отправления")), ensure_ascii=False)
-    config = json.dumps({
-        "url": supabase_url, "key": supabase_key,
-        "request_id": request_id, "driver": driver_mode,
-        "live": bool(live_tracking),
-    }, ensure_ascii=False)
+        st.caption("Включите геолокацию, чтобы водитель видел ваше положение. На карте также отображается водитель.")
+    if can_track and (not supabase_url or not supabase_key):
+        st.warning("Для обмена геопозицией требуется подключение Supabase.")
+    destination_coords = request.get("destination_coords") or path[-1]
+    config = {"url": supabase_url, "key": supabase_key, "request_id": str(request.get("id", "")),
+              "participant_id": participant_id, "participant_role": participant_role,
+              "counterpart_ids": counterpart_ids, "can_track": can_track}
     map_html = r'''<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
-*{box-sizing:border-box}html,body{margin:0;padding:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#142033;background:#fff}.toolbar{display:flex;gap:8px;margin:0 0 9px;flex-wrap:wrap}.toolbar input{flex:1;min-width:170px}.toolbar input,.toolbar button{min-height:46px;border:1px solid #cbd5e1;border-radius:12px;padding:10px 13px;font-size:16px}.toolbar button{background:#1769e0;color:white;border:0;font-weight:650;cursor:pointer}.toolbar button.secondary{background:#eef4ff;color:#174ea6}.toolbar button:disabled{opacity:.55}#map{height:clamp(360px,58vh,620px);width:100%;border-radius:16px;overflow:hidden;border:1px solid #dbe3ee}.status{font-size:13px;color:#526174;padding:8px 3px;line-height:1.4}.leaflet-control-attribution{font-size:10px!important}.leaflet-control-attribution .leaflet-attribution-flag{display:none!important}@media(max-width:520px){.toolbar{display:grid;grid-template-columns:1fr}.toolbar input,.toolbar button{width:100%;min-height:48px}#map{height:58vh;min-height:350px;border-radius:13px}}
-</style></head><body>
+*{box-sizing:border-box}html,body{margin:0;padding:0;background:transparent;color:#17243a;font-family:system-ui,-apple-system,Segoe UI,sans-serif}.map-shell{width:100%;border:1px solid #dce5f1;border-radius:16px;background:#fff;overflow:hidden;box-shadow:0 2px 10px rgba(20,50,90,.07)}.map-top{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;background:#f7faff;border-bottom:1px solid #e5edf7}.map-title{font-size:14px;font-weight:700}.live-pill{font-size:11px;color:#176b45;background:#e8f7ef;border-radius:20px;padding:5px 9px;white-space:nowrap}.toolbar{display:flex;gap:8px;padding:9px 10px 0}.toolbar button{min-height:42px;border:0;border-radius:11px;padding:9px 13px;background:#1769e0;color:white;font-size:14px;font-weight:650;cursor:pointer}.toolbar button.secondary{background:#edf4ff;color:#174ea6}#map{height:clamp(340px,44vh,470px);width:100%;background:#e8eef5}.status{display:flex;align-items:center;gap:8px;min-height:38px;padding:8px 12px;color:#526174;font-size:12px;line-height:1.35;background:#fff;border-top:1px solid #edf1f6}.status-dot{width:8px;height:8px;flex:0 0 8px;border-radius:50%;background:#9aa8b8}.status-dot.on{background:#16a36a}.leaflet-control-attribution{font-size:10px!important}.leaflet-control-attribution .leaflet-attribution-flag{display:none!important}.person-marker{width:34px;height:34px;border:3px solid white;border-radius:50% 50% 50% 0;transform:rotate(-45deg);box-shadow:0 2px 7px #0004;display:flex;align-items:center;justify-content:center;color:white;font-size:15px}.person-marker span{transform:rotate(45deg)}@media(max-width:520px){.toolbar{display:grid;grid-template-columns:1fr}.toolbar button{width:100%;min-height:44px}#map{height:42vh;min-height:330px;max-height:430px}.map-top{padding:9px 10px}}
+</style></head><body><div class="map-shell"><div class="map-top"><div class="map-title">Карта поездки</div><div class="live-pill" id="live-pill">Ожидание участников</div></div>
 <div class="toolbar"><button id="locate" type="button">◎ Моё местоположение</button><button id="track" type="button" class="secondary" style="display:none">Включить геолокацию</button></div>
-<div id="map" role="application" aria-label="Карта маршрута"></div><div class="status" id="status" aria-live="polite">Карта готова</div>
-<script>
-(()=>{
-const route=__PATH__; let dest=__DEST__; const cfg=__CFG__, originName=__ORIGIN__;
-const map=L.map('map',{zoomControl:false}).setView(route[0],12);
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);L.control.zoom({position:'bottomright'}).addTo(map);
-const status=document.getElementById('status'), btn=document.getElementById('track');
-const destination=L.marker(dest).addTo(map).bindPopup('Университет — пункт назначения');
-const originMarker=L.circleMarker(route[0],{radius:7,color:'#fff',weight:2,fillColor:'#1769e0',fillOpacity:1}).addTo(map).bindPopup('Стартовый адрес водителя');
-let driverMarker=null, routeLine=L.polyline(route,{color:'#1769e0',weight:5,opacity:.9}).addTo(map), watchId=null, lastSent=0, polling=null;
-map.fitBounds(routeLine.getBounds().pad(.15));
-function say(t){status.textContent=t}
-function drawDriver(lat,lon){const ll=[lat,lon];if(!driverMarker)driverMarker=L.circleMarker(ll,{radius:9,color:'#fff',weight:3,fillColor:'#16a36a',fillOpacity:1}).addTo(map).bindPopup('Водитель');else driverMarker.setLatLng(ll)}
-async function rebuildRoute(start){try{const u=`https://router.project-osrm.org/route/v1/driving/${start[1]},${start[0]};${dest[1]},${dest[0]}?overview=full&geometries=geojson`;const r=await fetch(u);const d=await r.json();if(d.code==='Ok'&&d.routes?.length){const pts=d.routes[0].geometry.coordinates.map(x=>[x[1],x[0]]);routeLine.setLatLngs(pts);map.fitBounds(routeLine.getBounds().pad(.12));say(`Маршрут построен · ${(d.routes[0].distance/1000).toFixed(1)} км · около ${Math.round(d.routes[0].duration/60)} мин`)}else say('Не удалось построить маршрут по дорогам')}catch(e){say('Маршрут временно недоступен')}}
-async function geocode(q){const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q='+encodeURIComponent(q),{headers:{'Accept-Language':'ru'}});const a=await r.json();if(!a.length)throw Error('Адрес не найден');return [Number(a[0].lat),Number(a[0].lon)]}
-document.getElementById('destination-search').addEventListener('keydown',async e=>{if(e.key==='Enter'){try{const p=await geocode(e.target.value.trim());dest=p;destination.setLatLng(p);await rebuildRoute(driverMarker? [driverMarker.getLatLng().lat,driverMarker.getLatLng().lng]:route[0]);}catch(err){say(err.message||'Не удалось найти адрес')}}});
-function savePosition(lat,lon){if(!cfg.url||!cfg.key)return Promise.resolve();return fetch(cfg.url+'/rest/v1/driver_locations?on_conflict=request_id',{method:'POST',headers:{'apikey':cfg.key,'Authorization':'Bearer '+cfg.key,'Content-Type':'application/json','Prefer':'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({request_id:cfg.request_id,lat,lon,dest_lat:dest[0],dest_lon:dest[1],updated_at:new Date().toISOString()})})}
-if(cfg.driver){btn.style.display='inline-block';btn.addEventListener('click',()=>{if(watchId!==null){navigator.geolocation.clearWatch(watchId);watchId=null;btn.textContent='Включить геолокацию';say('Передача геопозиции остановлена');return}if(!navigator.geolocation){say('Браузер не поддерживает геолокацию');return}btn.textContent='Остановить геолокацию';say('Ожидаем разрешение на геолокацию…');watchId=navigator.geolocation.watchPosition(async pos=>{const {latitude:lat,longitude:lon,accuracy}=pos.coords;drawDriver(lat,lon);if(Date.now()-lastSent>4000){lastSent=Date.now();try{await savePosition(lat,lon);say(`Вы на карте · точность ±${Math.round(accuracy)} м · обновлено ${new Date().toLocaleTimeString()}`)}catch(e){say('Не удалось отправить геопозицию. Проверьте подключение к базе.')}}if(!window._routeReady){window._routeReady=true;rebuildRoute([lat,lon])}},error=>say(({1:'Разрешите доступ к геолокации в браузере',2:'Не удалось определить местоположение',3:'Истекло время ожидания GPS'})[error.code]||'Ошибка геолокации'),{enableHighAccuracy:true,maximumAge:2000,timeout:15000})})}
-else if(cfg.live&&cfg.url&&cfg.key){async function poll(){try{const u=cfg.url+'/rest/v1/driver_locations?request_id=eq.'+encodeURIComponent(cfg.request_id)+'&select=lat,lon,dest_lat,dest_lon,updated_at&limit=1';const r=await fetch(u,{headers:{'apikey':cfg.key,'Authorization':'Bearer '+cfg.key}});if(!r.ok)throw Error('db');const rows=await r.json();if(rows.length){const p=rows[0],age=(Date.now()-new Date(p.updated_at).getTime())/1000;if(Number.isFinite(Number(p.dest_lat))&&Number.isFinite(Number(p.dest_lon))){dest=[Number(p.dest_lat),Number(p.dest_lon)];destination.setLatLng(dest)}drawDriver(Number(p.lat),Number(p.lon));if(age<45){say(`Водитель на карте · обновлено ${Math.max(1,Math.round(age))} сек. назад`);if(!window._routeReady){window._routeReady=true;rebuildRoute([Number(p.lat),Number(p.lon)])}}else say('Последняя геопозиция устарела · водитель не передаёт координаты');}}catch(e){say('Не удалось обновить позицию водителя')}}poll();polling=setInterval(poll,5000)}
-document.getElementById('locate').addEventListener('click',()=>{if(!navigator.geolocation){say('Геолокация не поддерживается');return}navigator.geolocation.getCurrentPosition(p=>{const ll=[p.coords.latitude,p.coords.longitude];map.setView(ll,16);drawDriver(...ll);rebuildRoute(ll)},()=>say('Разрешите доступ к местоположению'),{enableHighAccuracy:true,timeout:12000})});
-if(!cfg.driver){rebuildRoute(route[0]);}
-setTimeout(()=>map.invalidateSize(),250);
-})();
-</script></body></html>'''
-    map_html = map_html.replace('__PATH__', route_path).replace('__DEST__', destination_json).replace('__CFG__', config).replace('__ORIGIN__', origin_json)
-    st.components.v1.html(map_html, height=650, scrolling=False)
+<div id="map" role="application" aria-label="Карта поездки"></div><div class="status"><span class="status-dot" id="status-dot"></span><span id="status" aria-live="polite">Карта загружена</span></div></div>
+<script>(()=>{
+const route=__PATH__,dest=__DEST__,cfg=__CFG__;const map=L.map('map',{zoomControl:false}).setView(route[0],12);L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);L.control.zoom({position:'bottomright'}).addTo(map);
+const status=document.getElementById('status'),dot=document.getElementById('status-dot'),btn=document.getElementById('track'),pill=document.getElementById('live-pill');const line=L.polyline(route,{color:'#1769e0',weight:5,opacity:.88}).addTo(map);L.marker(dest).addTo(map).bindPopup('Пункт назначения');L.circleMarker(route[0],{radius:6,color:'#fff',weight:2,fillColor:'#1769e0',fillOpacity:1}).addTo(map).bindPopup('Точка отправления');map.fitBounds(line.getBounds().pad(.14));
+let watchId=null,lastSent=0;const markers={};function say(t,on=false){status.textContent=t;dot.classList.toggle('on',on)}function icon(role){const c=role==='driver'?'#1769e0':'#16a36a',v=role==='driver'?'В':'П';return L.divIcon({className:'',html:`<div class="person-marker" style="background:${c}"><span>${v}</span></div>`,iconSize:[34,34],iconAnchor:[17,32]})}
+function showPerson(row){const role=row.role==='driver'?'driver':'passenger',id=String(row.participant_id),key=role+':'+id,ll=[Number(row.lat),Number(row.lon)];if(!Number.isFinite(ll[0])||!Number.isFinite(ll[1]))return;if(!markers[key])markers[key]=L.marker(ll,{icon:icon(role)}).addTo(map).bindPopup(role==='driver'?'Водитель':'Пассажир');else markers[key].setLatLng(ll)}
+async function savePosition(lat,lon){const u=cfg.url+'/rest/v1/trip_locations?on_conflict=request_id,participant_id';const r=await fetch(u,{method:'POST',headers:{'apikey':cfg.key,'Authorization':'Bearer '+cfg.key,'Content-Type':'application/json','Prefer':'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({request_id:cfg.request_id,participant_id:cfg.participant_id,role:cfg.participant_role,lat,lon,updated_at:new Date().toISOString()})});if(!r.ok)throw Error('HTTP '+r.status+' '+(await r.text()).slice(0,160))}
+async function poll(){if(!cfg.url||!cfg.key||!cfg.request_id)return;try{const u=cfg.url+'/rest/v1/trip_locations?request_id=eq.'+encodeURIComponent(cfg.request_id)+'&select=participant_id,role,lat,lon,updated_at';const r=await fetch(u,{headers:{'apikey':cfg.key,'Authorization':'Bearer '+cfg.key}});if(!r.ok)throw Error('HTTP '+r.status);const rows=await r.json();let n=0;for(const row of rows){if(String(row.participant_id)===String(cfg.participant_id))continue;if(cfg.counterpart_ids.length&&!cfg.counterpart_ids.includes(String(row.participant_id)))continue;const age=(Date.now()-new Date(row.updated_at).getTime())/1000;if(age<=40){showPerson(row);n++}}if(n){pill.textContent='Участник на карте';say('Положение участника обновляется автоматически · каждые 3 секунды',true)}else{pill.textContent='Ожидание участников';say('Пока нет свежей геопозиции второго участника')}}catch(e){say('Не удалось обновить геопозицию. Проверьте таблицу trip_locations в Supabase')}}
+if(cfg.can_track){btn.style.display='block';btn.addEventListener('click',()=>{if(watchId!==null){navigator.geolocation.clearWatch(watchId);watchId=null;btn.textContent='Включить геолокацию';say('Передача геопозиции остановлена');return}if(!navigator.geolocation){say('Браузер не поддерживает геолокацию');return}btn.textContent='Остановить геолокацию';say('Ожидаем разрешение браузера на геолокацию…');watchId=navigator.geolocation.watchPosition(async p=>{const lat=p.coords.latitude,lon=p.coords.longitude;showPerson({participant_id:cfg.participant_id,role:cfg.participant_role,lat,lon});if(Date.now()-lastSent>3000){lastSent=Date.now();try{await savePosition(lat,lon);say('Ваша геопозиция передаётся участнику поездки',true);pill.textContent='Вы на карте'}catch(e){say('Не удалось отправить координаты: '+e.message)}}},e=>say(({1:'Разрешите доступ к геолокации в браузере',2:'Не удалось определить местоположение',3:'Истекло время ожидания GPS'})[e.code]||'Ошибка геолокации'),{enableHighAccuracy:true,maximumAge:2000,timeout:15000})})}
+if(cfg.url&&cfg.key){poll();setInterval(poll,3000)}document.getElementById('locate').addEventListener('click',()=>{if(!navigator.geolocation){say('Геолокация не поддерживается');return}navigator.geolocation.getCurrentPosition(p=>{const a=[p.coords.latitude,p.coords.longitude];map.setView(a,16);showPerson({participant_id:cfg.participant_id,role:cfg.participant_role,lat:a[0],lon:a[1]});say('Показано ваше текущее местоположение')},()=>say('Разрешите доступ к местоположению'),{enableHighAccuracy:true,timeout:12000})});setTimeout(()=>map.invalidateSize(),250);
+})();</script></body></html>'''
+    map_html = (map_html.replace('__PATH__', json.dumps(path, ensure_ascii=False))
+                .replace('__DEST__', json.dumps([float(destination_coords[0]), float(destination_coords[1])]))
+                .replace('__CFG__', json.dumps(config, ensure_ascii=False)))
+    st.components.v1.html(map_html, height=500, scrolling=False)
 
 
 # ---------------------------------------------------------------------------
@@ -509,9 +501,23 @@ def render_request_card(request: Dict, passenger_view: bool = False) -> None:
                     st.rerun()
 
 
+def is_displayable_request(request: Dict) -> bool:
+    """Не показывает повреждённые/пустые записи, оставшиеся от незавершённой публикации."""
+    required_text = ("driver_id", "destination", "vehicle_make", "vehicle_color", "vehicle_plate")
+    if any(not str(request.get(field, "")).strip() for field in required_text):
+        return False
+    try:
+        coords = request.get("origin_coords")
+        seats = int(request.get("free_seats", 0))
+        return bool(coords and len(coords) == 2 and seats > 0 and request.get("destination_coords"))
+    except (TypeError, ValueError):
+        return False
+
+
 def render_active_requests(passenger_view: bool = False) -> None:
-    """Выводит общий список активных заявок с понятным пустым состоянием."""
-    requests = [r for r in st.session_state.active_requests if not r.get("closed", False)] if passenger_view else st.session_state.active_requests
+    """Выводит только корректные активные заявки с понятным пустым состоянием."""
+    requests = [r for r in st.session_state.active_requests
+                if is_displayable_request(r) and not r.get("closed", False)]
     if not requests:
         st.info("Активных заявок пока нет. Войдите в роль водителя и создайте первую заявку.")
         return
@@ -750,7 +756,8 @@ def render_driver_page() -> None:
     own_requests = [
         request
         for request in st.session_state.active_requests
-        if request["driver_id"] == st.session_state.current_user_id
+        if request.get("driver_id") == st.session_state.current_user_id and is_displayable_request(request)
+        and not request.get("closed", False)
     ]
     if not own_requests:
         st.info("Вы ещё не создали заявок.")
@@ -1215,6 +1222,11 @@ def render_sidebar() -> None:
             st.session_state.current_user_id = create_user_id()
             st.session_state.current_role = None
             st.session_state.selected_chat_key = None
+            try:
+                st.query_params["uid"] = st.session_state.current_user_id
+                st.query_params.pop("role", None)
+            except Exception:
+                pass
             st.rerun()
 
 
@@ -1240,12 +1252,20 @@ def main() -> None:
             st.write("Создайте маршрут и предложите свободные места студентам.")
             if st.button("Продолжить как водитель", use_container_width=True):
                 st.session_state.current_role = "Водитель"
+                try:
+                    st.query_params["role"] = "driver"
+                except Exception:
+                    pass
                 st.rerun()
         with right:
             st.markdown("### 🧑‍🎓 Я пассажир")
             st.write("Выберите пункт назначения, найдите подходящую поездку и свяжитесь с водителем.")
             if st.button("Продолжить как пассажир", use_container_width=True):
                 st.session_state.current_role = "Пассажир"
+                try:
+                    st.query_params["role"] = "passenger"
+                except Exception:
+                    pass
                 st.rerun()
         return
 
