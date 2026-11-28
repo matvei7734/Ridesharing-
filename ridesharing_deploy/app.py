@@ -506,7 +506,13 @@ let lastRoutedPickup=null,lastRoutedOrigin=null;
 async function updateViaPassengerRoute(force=false){if(!cfg.driver_mode||!ownPosition||!pickupPosition)return;navBtn.style.display='block';const pickupMoved=distanceMeters(lastRoutedPickup,pickupPosition)>20,driverMoved=distanceMeters(lastRoutedOrigin,ownPosition)>35;if(!force&&lastRoutedPickup&&!pickupMoved&&!driverMoved)return;if(routeBusy||(!force&&Date.now()-lastRoutedAt<7000))return;routeBusy=true;lastRoutedAt=Date.now();const requestedPickup=pickupPosition.slice(),requestedOrigin=ownPosition.slice();try{const coords=[requestedOrigin,requestedPickup,dest].map(p=>p[1]+','+p[0]).join(';');const url='https://router.project-osrm.org/route/v1/driving/'+coords+'?overview=full&geometries=geojson&steps=true';const r=await fetch(url);if(!r.ok)throw Error('Маршрутизатор временно недоступен');const data=await r.json();if(data.code!=='Ok'||!data.routes?.length)throw Error('Не удалось построить маршрут через пассажира');const pts=data.routes[0].geometry.coordinates.map(c=>[c[1],c[0]]);line.setLatLngs(pts);lastRoutedPickup=requestedPickup;lastRoutedOrigin=requestedOrigin;map.fitBounds(line.getBounds().pad(.12));say('Маршрут обновлён через актуальное место пассажира',true);navBtn.dataset.ready='1'}catch(e){say('Не удалось перестроить маршрут через пассажира: '+e.message)}finally{routeBusy=false}}
 navBtn.addEventListener('click',()=>{if(!ownPosition||!pickupPosition){say('Нужны GPS-координаты водителя и пассажира');return}const origin=ownPosition.join(','),waypoint=pickupPosition.join(','),destination=dest.join(',');const url='https://www.google.com/maps/dir/?api=1&origin='+encodeURIComponent(origin)+'&destination='+encodeURIComponent(destination)+'&waypoints='+encodeURIComponent(waypoint)+'&travelmode=driving';window.open(url,'_blank','noopener')});
 async function savePosition(lat,lon){const u=cfg.url+'/rest/v1/trip_locations?on_conflict=request_id,participant_id';const r=await fetch(u,{method:'POST',headers:{'apikey':cfg.key,'Authorization':'Bearer '+cfg.key,'Content-Type':'application/json','Prefer':'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({request_id:cfg.request_id,participant_id:cfg.participant_id,role:cfg.participant_role,lat,lon,updated_at:new Date().toISOString()})});if(!r.ok){const detail=(await r.text()).slice(0,240);if(r.status===404)throw Error('HTTP 404: таблица trip_locations не найдена. Выполните SQL-файл supabase_trip_locations_fix.sql в Supabase → SQL Editor. '+detail);throw Error('HTTP '+r.status+' '+detail)}}
-async function poll(){if(!cfg.url||!cfg.key||!cfg.request_id)return;try{const u=cfg.url+'/rest/v1/trip_locations?request_id=eq.'+encodeURIComponent(cfg.request_id)+'&select=participant_id,role,lat,lon,updated_at';const r=await fetch(u,{headers:{'apikey':cfg.key,'Authorization':'Bearer '+cfg.key}});if(!r.ok){const detail=(await r.text()).slice(0,240);if(r.status===404)throw Error('HTTP 404: таблица trip_locations не найдена. Выполните SQL-файл supabase_trip_locations_fix.sql в Supabase → SQL Editor. '+detail);throw Error('HTTP '+r.status+' '+detail)}const rows=await r.json();let n=0,freshPassengers=[];const allowed=new Set((cfg.counterpart_ids||[]).map(String));for(const row of rows){const id=String(row.participant_id);if(id===String(cfg.participant_id)||!allowed.has(id))continue;if(cfg.participant_role==='driver'&&row.role!=='passenger')continue;if(cfg.participant_role==='passenger'&&row.role!=='driver')continue;const age=(Date.now()-new Date(row.updated_at).getTime())/1000;if(age<=40){showPerson(row);n++;if(cfg.driver_mode&&row.role==='passenger')freshPassengers.push(row)}}if(cfg.driver_mode&&freshPassengers.length){freshPassengers.sort((a,b)=>distanceMeters(ownPosition,[Number(a.lat),Number(a.lon)])-distanceMeters(ownPosition,[Number(b.lat),Number(b.lon)]));const chosen=freshPassengers[0];pickupPosition=[Number(chosen.lat),Number(chosen.lon)];await updateViaPassengerRoute()}if(n){pill.textContent='Участник на карте';if(!cfg.driver_mode)say('Положение водителя обновляется автоматически · каждые 3 секунды',true)}else{if(cfg.driver_mode)pickupPosition=null;pill.textContent='Ожидание участников';say('Пока нет свежей геопозиции второго участника')}}catch(e){say('Не удалось обновить геопозицию: '+e.message)}}
+async function poll(){if(!cfg.url||!cfg.key||!cfg.request_id)return;try{const u=cfg.url+'/rest/v1/trip_locations?request_id=eq.'+encodeURIComponent(cfg.request_id)+'&select=participant_id,role,lat,lon,updated_at';const r=await fetch(u,{headers:{'apikey':cfg.key,'Authorization':'Bearer '+cfg.key}});if(!r.ok){const detail=(await r.text()).slice(0,240);if(r.status===404)throw Error('HTTP 404: таблица trip_locations не найдена. Выполните SQL-файл supabase_trip_locations_fix.sql в Supabase → SQL Editor. '+detail);throw Error('HTTP '+r.status+' '+detail)}const rows=await r.json();let n=0,freshPassengers=[];for(const row of rows){const id=String(row.participant_id);if(id===String(cfg.participant_id))continue;
+ // Для водителя доверяем составу участников, записанному в строке поездки,
+ // request_id уже ограничивает выборку конкретной поездкой, поэтому не фильтруем
+ // по counterpart_ids: этот список мог устареть после отклика пассажира.
+ if(cfg.driver_mode){if(row.role!=='passenger')continue}
+ else if(row.role!=='driver')continue;
+ const age=(Date.now()-new Date(row.updated_at).getTime())/1000;if(Number.isFinite(age)&&age<=90){showPerson(row);n++;if(cfg.driver_mode&&row.role==='passenger')freshPassengers.push(row)}}if(cfg.driver_mode&&freshPassengers.length){freshPassengers.sort((a,b)=>distanceMeters(ownPosition,[Number(a.lat),Number(a.lon)])-distanceMeters(ownPosition,[Number(b.lat),Number(b.lon)]));const chosen=freshPassengers[0];pickupPosition=[Number(chosen.lat),Number(chosen.lon)];await updateViaPassengerRoute()}if(n){pill.textContent='Участник на карте';if(!cfg.driver_mode)say('Положение водителя обновляется автоматически · каждые 3 секунды',true)}else{if(cfg.driver_mode)pickupPosition=null;pill.textContent='Ожидание участников';say('Нет свежих координат пассажира этой поездки. Попросите пассажира открыть эту поездку и включить GPS.')}}catch(e){say('Не удалось обновить геопозицию: '+e.message)}}
 if(cfg.can_track){btn.style.display='block';btn.addEventListener('click',()=>{if(watchId!==null){navigator.geolocation.clearWatch(watchId);watchId=null;btn.textContent='Включить геолокацию';say('Передача геопозиции остановлена');return}if(!navigator.geolocation){say('Браузер не поддерживает геолокацию');return}btn.textContent='Остановить геолокацию';say('Ожидаем разрешение браузера на геолокацию…');watchId=navigator.geolocation.watchPosition(async p=>{const lat=p.coords.latitude,lon=p.coords.longitude;ownPosition=[lat,lon];showPerson({participant_id:cfg.participant_id,role:cfg.participant_role,lat,lon});if(Date.now()-lastSent>3000){lastSent=Date.now();try{await savePosition(lat,lon);say('Ваша геопозиция передаётся участнику поездки',true);pill.textContent='Вы на карте'}catch(e){say('Не удалось отправить координаты: '+e.message)}}},e=>say(({1:'Разрешите доступ к геолокации в браузере',2:'Не удалось определить местоположение',3:'Истекло время ожидания GPS'})[e.code]||'Ошибка геолокации'),{enableHighAccuracy:true,maximumAge:2000,timeout:15000})})}
 if(cfg.url&&cfg.key){poll();setInterval(poll,3000)}document.getElementById('locate').addEventListener('click',()=>{if(!navigator.geolocation){say('Геолокация не поддерживается');return}navigator.geolocation.getCurrentPosition(p=>{const a=[p.coords.latitude,p.coords.longitude];ownPosition=a;map.setView(a,16);showPerson({participant_id:cfg.participant_id,role:cfg.participant_role,lat:a[0],lon:a[1]});if(cfg.driver_mode)updateViaPassengerRoute(true);say('Показано ваше текущее местоположение')},()=>say('Разрешите доступ к местоположению'),{enableHighAccuracy:true,timeout:12000})});setTimeout(()=>map.invalidateSize(),250);
 })();</script></body></html>'''
@@ -730,18 +736,23 @@ def render_chat(chat_key: str, role: str) -> None:
         st.markdown('<div class="typing-indicator">● собеседник печатает...</div>', unsafe_allow_html=True)
 
     input_key = f"chat_input_{chat_key}"
-    st.text_input(
-        "Ваше сообщение", key=input_key, placeholder="Напишите сообщение...",
-        on_change=on_chat_input_change,
-        args=(chat_key, st.session_state.current_user_id, input_key),
-        label_visibility="collapsed",
-    )
-    st.button(
-        "Отправить", key=f"send_{chat_key}", type="primary",
-        use_container_width=True,
-        on_click=submit_chat_message,
-        args=(chat_key, role, st.session_state.current_user_id, input_key),
-    )
+    # Форма с clear_on_submit надёжно очищает поле и на мобильных браузерах:
+    # отправленное сообщение не остаётся в состоянии виджета Streamlit.
+    with st.form(key=f"chat_form_{chat_key}", clear_on_submit=True):
+        message_text = st.text_input(
+            "Ваше сообщение", key=input_key, placeholder="Напишите сообщение...",
+            label_visibility="collapsed",
+        )
+        submitted = st.form_submit_button(
+            "Отправить", type="primary", use_container_width=True
+        )
+    if submitted and str(message_text or "").strip():
+        send_chat_message(
+            chat_key, get_user_display_name(st.session_state.current_user_id),
+            st.session_state.current_user_id, str(message_text).strip()
+        )
+        set_typing_status(chat_key, st.session_state.current_user_id, False)
+        st.rerun()
 
 
 def render_chat_section() -> None:
