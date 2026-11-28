@@ -60,3 +60,6 @@ grant select, insert, update on public.trip_locations to anon, authenticated;
 -- Права для чтения/сохранения общей записи приложения (REST API role anon).
 grant usage on schema public to anon, authenticated;
 grant select, insert, update on public.app_state to anon, authenticated;
+
+-- Обновить кеш схемы REST API после создания таблиц.
+notify pgrst, 'reload schema';
