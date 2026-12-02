@@ -134,3 +134,11 @@
 
 ### GPS component fix (v12)
 The legacy `streamlit-geolocation` widget has been removed from the driver form and dependencies. The custom GPS component now sends the required `streamlit:componentReady` handshake, sets its frame height, and renders a single full-width “Включить GPS” button. Browser geolocation requires HTTPS and user permission.
+
+
+### Карта поездки — исправления v13
+- Подключён поддерживаемый плагин `@tomickigrzegorz/leaflet-rotate` после Leaflet.
+- Включён поворот карты жестом двумя пальцами на телефоне; на компьютере — правой кнопкой мыши + перетаскивание или Shift + колесо.
+- Добавлена кнопка-компас для возврата на север.
+- Кнопки приближения/отдаления перенесены в панель над картой, поэтому они не обрезаются границами карты.
+- Удалён буквальный текст `\\n` из HTML-разметки.
