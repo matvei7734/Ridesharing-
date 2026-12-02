@@ -1006,7 +1006,13 @@ def render_driver_page() -> None:
         ]
         vehicle_brands = sorted(set(brand for brand in vehicle_brands if brand), key=str.casefold)
         vehicle_make = st.selectbox("Марка автомобиля", vehicle_brands)
-        vehicle_color = st.text_input("Цвет автомобиля", placeholder="Например, белый", max_chars=30)
+        vehicle_colors = [
+            "Выберите цвет", "Белый", "Чёрный", "Серебристый", "Серый", "Красный",
+            "Синий", "Голубой", "Зелёный", "Жёлтый", "Оранжевый", "Коричневый",
+            "Бежевый", "Бордовый", "Фиолетовый", "Розовый", "Золотой",
+            "Тёмно-синий", "Тёмно-зелёный", "Двухцветный", "Другой"
+        ]
+        vehicle_color = st.selectbox("Цвет автомобиля", vehicle_colors, index=0, key="vehicle_color_select")
         free_seats = st.slider("Количество свободных мест", min_value=1, max_value=4, value=3)
         # Не отключаем кнопку по значениям полей формы: Streamlit передаёт их
         # на сервер только при submit, поэтому такая проверка до отправки
@@ -1017,7 +1023,7 @@ def render_driver_page() -> None:
         missing_fields = []
         if not vehicle_make.strip():
             missing_fields.append("марку автомобиля")
-        if not vehicle_color.strip():
+        if vehicle_color == "Выберите цвет":
             missing_fields.append("цвет автомобиля")
         if not valid_russian_plate(vehicle_plate):
             missing_fields.append("государственный номер: заполните все четыре части (например, А / 123 / ВС / 161)")
