@@ -1,29 +1,79 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-html,body{margin:0;padding:0;background:transparent;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
-button{width:100%;height:58px;border:2px solid #082b50;border-radius:12px;background:#087cf0;color:#fff;font-size:18px;font-weight:700;cursor:pointer;box-shadow:0 2px 5px #0002}
-button:active{transform:scale(.995)}button:disabled{opacity:.75;cursor:wait}
-#status{font-size:12px;color:#eaf4ff;padding:4px 3px 0;min-height:16px}
-</style></head><body>
-<button id="gps" type="button">◎ Включить GPS</button><div id="status" aria-live="polite"></div>
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;width:100%;min-width:100%;background:transparent;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
+.wrap{display:block;width:100%;padding:0;margin:0}
+button{display:block;width:100%;height:64px;margin:0;padding:0 16px;border:2px solid #082b50;border-radius:12px;background:#087cf0;color:#fff;font-size:20px;font-weight:750;cursor:pointer;box-shadow:0 2px 5px #0002}
+button:active{filter:brightness(.94)}
+button:disabled{opacity:.8;cursor:wait}
+#status{width:100%;font-size:13px;line-height:1.35;color:#eaf4ff;padding:5px 3px 0;min-height:20px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <button id="gps" type="button">◎ Включить GPS</button>
+  <div id="status" aria-live="polite"></div>
+</div>
 <script>
-(()=>{const btn=document.getElementById('gps'),status=document.getElementById('status');let last=null;
-function send(value){last=value;window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setComponentValue',value},'*')}
-function height(){window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:82},'*')}
-btn.addEventListener('click',()=>{
- if(!navigator.geolocation){status.textContent='Браузер не поддерживает геолокацию';return}
- btn.disabled=true;btn.textContent='Определяем местоположение…';status.textContent='Разрешите доступ к геолокации';
- navigator.geolocation.getCurrentPosition(p=>{
-  const value={latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy};
-  btn.disabled=false;btn.textContent='✓ GPS включён — обновить';status.textContent='Местоположение определено';
-  send(value);
- },e=>{
-  btn.disabled=false;btn.textContent='◎ Включить GPS';
-  status.textContent=({1:'Дайте браузеру разрешение на геолокацию',2:'Не удалось определить местоположение',3:'Истекло время ожидания GPS'})[e.code]||'Ошибка геолокации';
- },{enableHighAccuracy:true,maximumAge:5000,timeout:20000});
-});
-window.addEventListener('message',e=>{if(e.data&&e.data.type==='streamlit:render'){const v=e.data.args&&e.data.args.default;if(v&&v.latitude){btn.textContent='✓ GPS включён — обновить';status.textContent='Местоположение определено'}}});
-height();window.addEventListener('load',height);
+(function(){
+  const btn=document.getElementById('gps');
+  const status=document.getElementById('status');
+  function send(type,extra){
+    window.parent.postMessage(Object.assign({isStreamlitMessage:true,type:type},extra||{}),'*');
+  }
+  function resize(){
+    send('streamlit:setFrameHeight',{height:92});
+  }
+  function setValue(value){
+    send('streamlit:setComponentValue',{value:value});
+  }
+  btn.addEventListener('click',function(){
+    if(!window.isSecureContext){
+      status.textContent='Для GPS откройте сайт по HTTPS.';
+      return;
+    }
+    if(!navigator.geolocation){
+      status.textContent='Этот браузер не поддерживает геолокацию.';
+      return;
+    }
+    btn.disabled=true;
+    btn.textContent='Определяем местоположение…';
+    status.textContent='Разрешите браузеру доступ к геолокации.';
+    navigator.geolocation.getCurrentPosition(function(p){
+      const value={latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy};
+      btn.disabled=false;
+      btn.textContent='✓ GPS включён — обновить';
+      status.textContent='Местоположение определено.';
+      setValue(value);
+      resize();
+    },function(e){
+      btn.disabled=false;
+      btn.textContent='◎ Включить GPS';
+      const messages={1:'Доступ запрещён. Разрешите геолокацию для этого сайта в настройках браузера.',2:'Местоположение недоступно. Проверьте GPS телефона и попробуйте ещё раз.',3:'Время ожидания GPS истекло. Попробуйте ещё раз.'};
+      status.textContent=messages[e.code]||'Не удалось определить местоположение.';
+      resize();
+    },{enableHighAccuracy:true,maximumAge:5000,timeout:25000});
+  });
+  // Обязательное событие готовности Streamlit Components API.
+  send('streamlit:componentReady',{apiVersion:1});
+  resize();
+  window.addEventListener('load',resize);
+  window.addEventListener('message',function(event){
+    const d=event.data||{};
+    if(d.type==='streamlit:render'){
+      const v=d.args&&d.args.default;
+      if(v&&v.latitude&&v.longitude){
+        btn.textContent='✓ GPS включён — обновить';
+        status.textContent='Местоположение определено.';
+      }
+      resize();
+    }
+  });
 })();
-</script></body></html>
+</script>
+</body>
+</html>

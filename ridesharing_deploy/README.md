@@ -130,3 +130,7 @@
 - На карте доступен переключатель «Следить за мной»: при включении карта центрируется на текущей GPS-позиции во время движения.
 - Поворот карты доступен через Leaflet Rotate: удерживайте и поворачивайте карту двумя пальцами на сенсорном экране либо используйте элементы управления плагина, если они доступны в браузере.
 - Для геолокации сайт должен работать по HTTPS и пользователь должен разрешить доступ к местоположению.
+
+
+### GPS component fix (v12)
+The legacy `streamlit-geolocation` widget has been removed from the driver form and dependencies. The custom GPS component now sends the required `streamlit:componentReady` handshake, sets its frame height, and renders a single full-width “Включить GPS” button. Browser geolocation requires HTTPS and user permission.

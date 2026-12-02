@@ -1,5 +1,4 @@
 streamlit>=1.37,<2
 requests>=2.31,<3
 
-streamlit-geolocation>=0.0.10
 streamlit-cookies-controller>=0.0.4
