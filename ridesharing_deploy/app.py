@@ -48,10 +48,10 @@ try:
     from streamlit_cookies_controller import CookieController
 except Exception:
     CookieController = None
-try:
-    from streamlit_geolocation import streamlit_geolocation
-except Exception:
-    streamlit_geolocation = None
+# Геолокация запрашивается только через собственную широкую кнопку gps_button_component.
+# Старый streamlit_geolocation намеренно не используется: он добавлял маленькую кнопку
+# и пустую белую область рядом с новым компонентом.
+streamlit_geolocation = None
 
 # OSRM запрашивает реальный маршрут по дорожной сети.
 # requests обычно устанавливается вместе со Streamlit, но при необходимости:
@@ -989,9 +989,10 @@ def render_driver_page() -> None:
     st.header("🚗 Режим водителя")
     st.caption("Маршрут начинается от вашего текущего местоположения. Выберите пункт назначения в Ростове-на-Дону.")
 
-    driver_location = _gps_button_component(key="driver_gps_button", default=None)
-    if driver_location is None and streamlit_geolocation is not None:
-        driver_location = streamlit_geolocation()
+    driver_location = _gps_button_component(
+        key="driver_gps_button",
+        default=None,
+    )
     gps_coords = None
     if isinstance(driver_location, dict):
         lat, lon = driver_location.get("latitude"), driver_location.get("longitude")
@@ -999,10 +1000,7 @@ def render_driver_page() -> None:
             gps_coords = (float(lat), float(lon))
             st.success("Местоположение определено. Можно публиковать маршрут.")
     if gps_coords is None:
-        if streamlit_geolocation is None:
-            st.error("Не установлен модуль определения GPS. Обновите зависимости сайта.")
-        else:
-            st.info("Нажмите «Включить GPS» и разрешите браузеру доступ к геолокации. Сайт должен открываться по HTTPS.")
+        st.info("Нажмите широкую кнопку «Включить GPS» и разрешите браузеру доступ к геолокации. Сайт должен открываться по HTTPS.")
 
     # Одно поле госномера. Клиентский компонент фильтрует каждый вводимый символ
     # сразу, не дожидаясь Enter или потери фокуса.
