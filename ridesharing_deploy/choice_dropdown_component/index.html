@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <style>
   html, body { margin:0; padding:0; background:transparent; font-family:Arial,sans-serif; }
   .wrap { width:100%; }
@@ -10,8 +10,9 @@
     box-sizing:border-box; width:100%; min-height:48px; padding:10px 42px 10px 14px;
     border:1px solid #cbd5e1; border-radius:10px; background:#fff; color:#17212b;
     font-size:16px; line-height:1.35; appearance:auto; -webkit-appearance:menulist;
+    font-family:inherit; outline-offset:2px; touch-action:manipulation;
   }
-  select:focus { outline:2px solid #1685ed; outline-offset:1px; }
+  select:focus { outline:2px solid #1685ed; }
 </style>
 </head>
 <body>
@@ -20,41 +21,70 @@
 (() => {
   const select = document.getElementById("choice");
   let lastSent = null;
+  let ready = false;
+
   function send(value) {
     if (value === lastSent) return;
     lastSent = value;
     window.parent.postMessage({
-      isStreamlitMessage:true, type:"streamlit:setComponentValue", value:value
+      isStreamlitMessage: true,
+      type: "streamlit:setComponentValue",
+      value: value
     }, "*");
   }
+
   select.addEventListener("change", () => send(select.value));
-  window.addEventListener("message", (event) => {
-    const data = event.data || {};
-    if (data.type !== "streamlit:render") return;
-    const args = data.args || {};
+
+  function render(data) {
+    const args = data && data.args ? data.args : {};
     const options = Array.isArray(args.options) ? args.options : [];
     const selected = args.value == null ? "" : String(args.value);
     const signature = JSON.stringify(options);
+
     if (select.dataset.signature !== signature) {
-      select.innerHTML = "";
+      const fragment = document.createDocumentFragment();
       for (const item of options) {
         const option = document.createElement("option");
-        option.value = String(item.value);
-        option.textContent = String(item.label);
-        select.appendChild(option);
+        if (item && typeof item === "object") {
+          option.value = String(item.value ?? "");
+          option.textContent = String(item.label ?? item.value ?? "");
+        } else {
+          option.value = String(item);
+          option.textContent = String(item);
+        }
+        fragment.appendChild(option);
       }
+      select.replaceChildren(fragment);
       select.dataset.signature = signature;
     }
-    if (selected && [...select.options].some(o => o.value === selected)) {
+
+    if (selected && Array.from(select.options).some(o => o.value === selected)) {
       select.value = selected;
       lastSent = selected;
+    } else if (select.options.length) {
+      select.selectedIndex = 0;
+      lastSent = select.value;
     }
+
+    if (args.label) select.setAttribute("aria-label", String(args.label));
+    if (!ready) {
+      ready = true;
+      window.parent.postMessage({
+        isStreamlitMessage: true,
+        type: "streamlit:setFrameHeight",
+        height: 54
+      }, "*");
+    }
+  }
+
+  window.addEventListener("message", event => {
+    if (event.data && event.data.type === "streamlit:render") render(event.data);
   });
+
   window.parent.postMessage({
-    isStreamlitMessage:true, type:"streamlit:componentReady", apiVersion:1
-  }, "*");
-  window.parent.postMessage({
-    isStreamlitMessage:true, type:"streamlit:setFrameHeight", height:52
+    isStreamlitMessage: true,
+    type: "streamlit:componentReady",
+    apiVersion: 1
   }, "*");
 })();
 </script>
