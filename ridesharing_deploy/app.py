@@ -626,18 +626,22 @@ def render_route_map(request: Dict, map_key: str, passenger_view: bool = False, 
               "counterpart_ids": counterpart_ids, "can_track": can_track,
               "driver_mode": driver_mode}
     map_html = r'''<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>\n<script src="https://unpkg.com/@tomickigrzegorz/leaflet-rotate@0.2.8/dist/leaflet-rotate.umd.min.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/@tomickigrzegorz/leaflet-rotate@0.2.8/dist/leaflet-rotate.css"><script src="https://unpkg.com/@tomickigrzegorz/leaflet-rotate@0.2.8/dist/leaflet-rotate.umd.min.js"></script>
 <style>
-*{box-sizing:border-box}html,body{margin:0;padding:0;background:transparent;color:#17243a;font-family:system-ui,-apple-system,Segoe UI,sans-serif}.map-shell{width:100%;border:1px solid #dce5f1;border-radius:16px;background:#fff;overflow:hidden;box-shadow:0 2px 10px rgba(20,50,90,.07)}.map-top{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;background:#f7faff;border-bottom:1px solid #e5edf7}.map-title{font-size:14px;font-weight:700}.live-pill{font-size:11px;color:#176b45;background:#e8f7ef;border-radius:20px;padding:5px 9px;white-space:nowrap}.toolbar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:9px 10px 10px}.toolbar button{min-width:0;width:100%;min-height:42px;border:0;border-radius:11px;padding:9px 10px;background:#1769e0;color:white;font-size:14px;font-weight:650;cursor:pointer}.toolbar button.secondary{background:#edf4ff;color:#174ea6}#map{height:clamp(340px,44vh,470px);width:100%;background:#e8eef5;position:relative}.map-zoom-controls{position:absolute;z-index:1000;right:12px;bottom:28px;display:flex;flex-direction:column;gap:7px}.map-zoom-controls button{width:38px;height:38px;min-height:38px;padding:0;border:1px solid #d5deea;border-radius:10px;background:#fff;color:#173b67;font-size:25px;font-weight:600;line-height:1;box-shadow:0 2px 8px #0003;cursor:pointer}.map-zoom-controls button:active{background:#edf4ff;transform:scale(.97)}.status{display:flex;align-items:center;gap:8px;min-height:38px;padding:8px 12px;color:#526174;font-size:12px;line-height:1.35;background:#fff;border-top:1px solid #edf1f6}.status-dot{width:8px;height:8px;flex:0 0 8px;border-radius:50%;background:#9aa8b8}.status-dot.on{background:#16a36a}.leaflet-control-attribution{font-size:10px!important}.leaflet-control-container{pointer-events:none}.leaflet-control{pointer-events:auto}.leaflet-top,.leaflet-bottom{z-index:800}.leaflet-top.leaflet-right{right:8px;top:8px}.leaflet-bottom.leaflet-right{right:8px;bottom:8px}.leaflet-control-attribution .leaflet-attribution-flag{display:none!important}.person-marker{width:34px;height:34px;border:3px solid white;border-radius:50% 50% 50% 0;transform:rotate(-45deg);box-shadow:0 2px 7px #0004;display:flex;align-items:center;justify-content:center;color:white;font-size:15px}.person-marker span{transform:rotate(45deg)}@media(max-width:520px){.toolbar{display:grid;grid-template-columns:1fr 1fr}.toolbar button{width:100%;min-height:44px}#map{height:42vh;min-height:330px;max-height:430px}.map-top{padding:9px 10px}}
+*{box-sizing:border-box}html,body{margin:0;padding:0;background:transparent;color:#17243a;font-family:system-ui,-apple-system,Segoe UI,sans-serif}.map-shell{width:100%;border:1px solid #dce5f1;border-radius:16px;background:#fff;overflow:hidden;box-shadow:0 2px 10px rgba(20,50,90,.07)}.map-top{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;background:#f7faff;border-bottom:1px solid #e5edf7}.map-title{font-size:14px;font-weight:700}.live-pill{font-size:11px;color:#176b45;background:#e8f7ef;border-radius:20px;padding:5px 9px;white-space:nowrap}.toolbar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:9px 10px 10px}.toolbar button{min-width:0;width:100%;min-height:42px;border:0;border-radius:11px;padding:9px 10px;background:#1769e0;color:white;font-size:14px;font-weight:650;cursor:pointer}.toolbar button.secondary{background:#edf4ff;color:#174ea6}.map-area{position:relative;width:100%}#map{height:clamp(340px,44vh,470px);width:100%;background:#e8eef5}.map-zoom{position:absolute;right:12px;bottom:12px;z-index:1000;display:flex;flex-direction:column;gap:8px}.map-zoom button{width:44px;height:44px;border:0;border-radius:13px;background:#fff;color:#173b61;font-size:30px;font-weight:600;line-height:1;box-shadow:0 2px 10px #0003;cursor:pointer;touch-action:manipulation}.map-zoom button:active{background:#eaf2ff}.status{display:flex;align-items:center;gap:8px;min-height:38px;padding:8px 12px;color:#526174;font-size:12px;line-height:1.35;background:#fff;border-top:1px solid #edf1f6}.status-dot{width:8px;height:8px;flex:0 0 8px;border-radius:50%;background:#9aa8b8}.status-dot.on{background:#16a36a}.leaflet-control-attribution{font-size:10px!important}.leaflet-control-container{pointer-events:none}.leaflet-control{pointer-events:auto}.leaflet-top,.leaflet-bottom{z-index:800}.leaflet-top.leaflet-right{right:8px;top:8px}.leaflet-bottom.leaflet-right{right:8px;bottom:8px}.leaflet-control-attribution .leaflet-attribution-flag{display:none!important}.person-marker{width:34px;height:34px;border:3px solid white;border-radius:50% 50% 50% 0;transform:rotate(-45deg);box-shadow:0 2px 7px #0004;display:flex;align-items:center;justify-content:center;color:white;font-size:15px}.person-marker span{transform:rotate(45deg)}@media(max-width:520px){.toolbar{display:grid;grid-template-columns:1fr 1fr}.toolbar button{width:100%;min-height:44px}#map{height:42vh;min-height:330px;max-height:430px}.map-zoom{right:10px;bottom:10px}.map-zoom button{width:42px;height:42px}.map-top{padding:9px 10px}}
 </style></head><body><div class="map-shell"><div class="map-top"><div class="map-title">Карта поездки</div><div class="live-pill" id="live-pill">Ожидание участников</div></div>
 <div class="toolbar"><button id="locate" type="button">◎ Моё местоположение</button><button id="follow" type="button" class="secondary">Следить за мной: выкл.</button><button id="track" type="button" class="secondary" style="display:none">Включить геолокацию</button><button id="navigate-via-passenger" type="button" class="secondary" style="display:none">Построить навигацию через пассажира</button></div>
-<div id="map" role="application" aria-label="Карта поездки"><div class="map-zoom-controls" aria-label="Масштаб карты"><button id="zoom-in" type="button" aria-label="Приблизить карту" title="Приблизить">＋</button><button id="zoom-out" type="button" aria-label="Отдалить карту" title="Отдалить">−</button></div></div><div class="status"><span class="status-dot" id="status-dot"></span><span id="status" aria-live="polite">Карта загружена</span></div></div>
+<div class="map-area"><div id="map" role="application" aria-label="Карта поездки"></div><div class="map-zoom" aria-label="Масштаб карты"><button id="zoom-in" type="button" aria-label="Приблизить карту">+</button><button id="zoom-out" type="button" aria-label="Отдалить карту">−</button></div></div><div class="status"><span class="status-dot" id="status-dot"></span><span id="status" aria-live="polite">Карта загружена</span></div></div>
 <script>(()=>{
 const route=__PATH__,dest=__DEST__,cfg=__CFG__;
-const map=L.map('map',{zoomControl:false,rotate:true,bearing:0,touchRotate:true,dragRotate:true,shiftKeyRotate:true,rotateControl:{position:'topright',behavior:'reset',closeOnZeroBearing:false}}).setView(route[0],12);
+const map=L.map('map',{zoomControl:false,rotate:true,bearing:0,touchRotate:true,dragRotate:true,shiftKeyRotate:true,rotateControl:{position:'topright',closeOnZeroBearing:false}}).setView(route[0],12);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
 document.getElementById('zoom-in').addEventListener('click',()=>map.zoomIn());
 document.getElementById('zoom-out').addEventListener('click',()=>map.zoomOut());
+// Rotation: two-finger twist on phones; right-button drag or Shift+wheel on desktop.
+// Bearing is normalised by Leaflet Rotate to the full 0–360° range.
+map.on('rotate',()=>{const bearing=map.getBearing();document.getElementById('map').setAttribute('aria-label','Карта поездки, поворот '+Math.round(bearing)+' градусов')});
 const status=document.getElementById('status'),dot=document.getElementById('status-dot'),btn=document.getElementById('track'),pill=document.getElementById('live-pill'),navBtn=document.getElementById('navigate-via-passenger');let line=L.polyline(route,{color:'#1769e0',weight:5,opacity:.88}).addTo(map);L.marker(dest).addTo(map).bindPopup('Пункт назначения');L.circleMarker(route[0],{radius:6,color:'#fff',weight:2,fillColor:'#1769e0',fillOpacity:1}).addTo(map).bindPopup('Точка отправления');map.fitBounds(line.getBounds().pad(.14));
 let watchId=null,lastSent=0,ownPosition=null,pickupPosition=null,lastRoutedAt=0,routeBusy=false,autoFollow=false;const followBtn=document.getElementById('follow');followBtn.addEventListener('click',()=>{autoFollow=!autoFollow;followBtn.textContent=autoFollow?'Следить за мной: вкл.':'Следить за мной: выкл.';followBtn.classList.toggle('secondary',!autoFollow);if(autoFollow&&ownPosition)map.setView(ownPosition,Math.max(map.getZoom(),16),{animate:true});say(autoFollow?'Карта будет следовать за вашим местоположением':'Автоследование выключено',autoFollow)});const markers={};function say(t,on=false){status.textContent=t;dot.classList.toggle('on',on)}function icon(role){const c=role==='driver'?'#1769e0':'#16a36a',v=role==='driver'?'В':'П';return L.divIcon({className:'',html:`<div class="person-marker" style="background:${c}"><span>${v}</span></div>`,iconSize:[34,34],iconAnchor:[17,32]})}
 function showPerson(row){const role=row.role==='driver'?'driver':'passenger',id=String(row.participant_id),key=role+':'+id,ll=[Number(row.lat),Number(row.lon)];if(!Number.isFinite(ll[0])||!Number.isFinite(ll[1]))return;if(!markers[key])markers[key]=L.marker(ll,{icon:icon(role)}).addTo(map).bindPopup(role==='driver'?'Водитель':'Пассажир');else markers[key].setLatLng(ll)}
@@ -1063,35 +1067,31 @@ def render_driver_page() -> None:
         "Тёмно-синий", "Тёмно-зелёный", "Двухцветный", "Другой"
     ]
 
-    st.markdown("**Куда едете?**")
-    destination = _choice_component(
-        label="Куда едете?",
-        options=[{"value": item, "label": destination_label(item)} for item in DESTINATIONS],
-        value=st.session_state.get("driver_destination", DESTINATIONS[0]),
-        key="destination_native_choice",
-        default=st.session_state.get("driver_destination", DESTINATIONS[0]),
+    destination_options = list(DESTINATIONS)
+    saved_destination = st.session_state.get("driver_destination", DESTINATIONS[0])
+    destination_index = destination_options.index(saved_destination) if saved_destination in destination_options else 0
+    destination = st.selectbox(
+        "Куда едете?", options=destination_options,
+        index=destination_index, format_func=destination_label,
+        key="driver_destination_select",
     )
-    st.session_state["driver_destination"] = destination or DESTINATIONS[0]
+    st.session_state["driver_destination"] = destination
 
-    st.markdown("**Марка автомобиля**")
-    vehicle_make = _choice_component(
-        label="Марка автомобиля",
-        options=[{"value": item, "label": item} for item in vehicle_brands],
-        value=st.session_state.get("driver_vehicle_make", vehicle_brands[0]),
-        key="vehicle_make_native_choice",
-        default=st.session_state.get("driver_vehicle_make", vehicle_brands[0]),
+    saved_make = st.session_state.get("driver_vehicle_make", vehicle_brands[0])
+    make_index = vehicle_brands.index(saved_make) if saved_make in vehicle_brands else 0
+    vehicle_make = st.selectbox(
+        "Марка автомобиля", options=vehicle_brands, index=make_index,
+        key="driver_vehicle_make_select",
     )
-    st.session_state["driver_vehicle_make"] = vehicle_make or vehicle_brands[0]
+    st.session_state["driver_vehicle_make"] = vehicle_make
 
-    st.markdown("**Цвет автомобиля**")
-    vehicle_color = _choice_component(
-        label="Цвет автомобиля",
-        options=[{"value": item, "label": item} for item in vehicle_colors],
-        value=st.session_state.get("driver_vehicle_color", vehicle_colors[0]),
-        key="vehicle_color_native_choice",
-        default=st.session_state.get("driver_vehicle_color", vehicle_colors[0]),
+    saved_color = st.session_state.get("driver_vehicle_color", vehicle_colors[0])
+    color_index = vehicle_colors.index(saved_color) if saved_color in vehicle_colors else 0
+    vehicle_color = st.selectbox(
+        "Цвет автомобиля", options=vehicle_colors, index=color_index,
+        key="driver_vehicle_color_select",
     )
-    st.session_state["driver_vehicle_color"] = vehicle_color or vehicle_colors[0]
+    st.session_state["driver_vehicle_color"] = vehicle_color
 
     with st.form("create_request_form", clear_on_submit=False):
         free_seats = st.slider("Количество свободных мест", min_value=1, max_value=4, value=3)
