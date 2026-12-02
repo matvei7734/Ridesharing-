@@ -318,11 +318,18 @@ def render_auth_gate(cookies) -> bool:
         else:
             try:
                 if mode == "Войти":
-                    data = supabase_auth_request("token?grant_type=password", {"email": email.strip(), "password": password})
+                    data = supabase_auth_request("token?grant_type=password", {"email": email.strip().lower(), "password": password})
                 else:
-                    data = supabase_auth_request("signup", {"email": email.strip(), "password": password})
+                    normalized_email = email.strip().lower()
+                    data = supabase_auth_request("signup", {"email": normalized_email, "password": password})
+                    # Supabase Auth enforces one user per email. With email confirmations
+                    # enabled, duplicate registrations can return an empty identities list.
+                    identities = (data.get("user") or {}).get("identities")
+                    if identities == []:
+                        st.error("На эту электронную почту уже зарегистрирован аккаунт. Войдите в него или восстановите пароль.")
+                        return False
                     if not data.get("refresh_token"):
-                        st.success("Аккаунт создан. Подтвердите email по ссылке из письма, затем войдите.")
+                        st.success("Если эта почта ещё не зарегистрирована, письмо для подтверждения отправлено. Проверьте входящие и папку «Спам».")
                         return False
                 apply_auth_session(data, cookies)
                 st.session_state.current_role = None
@@ -899,6 +906,33 @@ def render_live_chat_section() -> None:
 # 7. Экран водителя
 # ---------------------------------------------------------------------------
 
+# Разрешённые буквы российских регистрационных знаков (ГОСТ Р 50577).
+RUSSIAN_PLATE_LETTERS = set("АВЕКМНОРСТУХ")
+
+
+def normalize_plate_input() -> None:
+    """Оставляет только допустимый символ для каждой позиции номера."""
+    raw = str(st.session_state.get("vehicle_plate_input", "")).upper().replace("Ё", "Е")
+    result = []
+    for char in raw:
+        pos = len(result)
+        if pos == 0 or 4 <= pos <= 5:
+            if char in RUSSIAN_PLATE_LETTERS:
+                result.append(char)
+        elif 1 <= pos <= 3 or pos >= 6:
+            if char.isdigit() and char.isascii():
+                result.append(char)
+        if len(result) >= 9:
+            break
+    st.session_state["vehicle_plate_input"] = "".join(result)
+
+
+def valid_russian_plate(value: str) -> bool:
+    """Обычный частный знак РФ: А 000 АА 00 или А 000 АА 000."""
+    import re
+    return bool(re.fullmatch(r"[АВЕКМНОРСТУХ][0-9]{3}[АВЕКМНОРСТУХ]{2}[0-9]{2,3}", value))
+
+
 def render_driver_page() -> None:
     """Показывает форму создания заявки водителя, список заявок и его чаты."""
     st.header("🚗 Режим водителя")
@@ -919,31 +953,41 @@ def render_driver_page() -> None:
 
     with st.form("create_request_form", clear_on_submit=False):
         destination = st.selectbox("Куда едете?", DESTINATIONS, format_func=destination_label)
-        vehicle_options = [
-            "LADA Granta", "LADA Vesta", "LADA Priora", "LADA Kalina",
-            "Toyota Camry", "Toyota Corolla", "Toyota RAV4", "Toyota Land Cruiser",
-            "Hyundai Solaris", "Hyundai Elantra", "Hyundai Creta", "Kia Rio",
-            "Kia Ceed", "Kia Sportage", "Volkswagen Polo", "Volkswagen Passat",
-            "Volkswagen Tiguan", "Skoda Octavia", "Skoda Rapid", "Renault Logan",
-            "Renault Duster", "Nissan Almera", "Nissan Qashqai", "Ford Focus",
-            "Chevrolet Cruze", "BMW 3 серии", "BMW 5 серии", "Mercedes-Benz C-класс",
-            "Mercedes-Benz E-класс", "Audi A3", "Audi A4", "Другой автомобиль",
+        vehicle_brands = [
+            "Acura", "Aixam", "Alfa Romeo", "Alpina", "Aston Martin", "Audi",
+            "BAIC", "BAW", "Bentley", "BMW", "Brilliance", "Bugatti", "Buick", "BYD",
+            "Cadillac", "Changan", "Chery", "Chevrolet", "Chrysler", "Citroën",
+            "Dacia", "Daewoo", "Daihatsu", "Datsun", "Dodge", "Dongfeng", "DS Automobiles",
+            "Exeed", "FAW", "Ferrari", "Fiat", "Fisker", "Ford", "Foton",
+            "GAC", "Geely", "Genesis", "GMC", "Great Wall", "Haval", "Honda",
+            "Hongqi", "Hummer", "Hyundai", "Infiniti", "Isuzu", "JAC", "Jaecoo",
+            "Jaguar", "Jeep", "Jetour", "Jetta", "Kaiyi", "Kia", "Lamborghini",
+            "Lancia", "Land Rover", "Leapmotor", "Lexus", "Lifan", "Lincoln",
+            "Lotus", "Lucid", "Luxgen", "Lynk & Co", "Maserati", "Maybach",
+            "Mazda", "McLaren", "Mercedes-Benz", "Mercury", "MG", "MINI",
+            "Mitsubishi", " Москвич".strip(), "NIO", "Nissan", "Oldsmobile",
+            "Opel", "Ora", "Oting", "Peugeot", "Plymouth", "Polestar", "Pontiac",
+            "Porsche", "Proton", "RAM", "Ravon", "Renault", "Rimac", "Rivian",
+            "Roewe", "Rolls-Royce", "Rover", "Saab", "Saturn", "Scion", "SEAT",
+            "Seres", "Skoda", "Smart", "Soueast", "SsangYong", "Subaru", "Suzuki",
+            "Tank", "Tesla", "Tianye", "Toyota", "Vauxhall", "Volkswagen", "Volvo",
+            "Voyah", "Wey", "Xiaomi", "Xpeng", "Zeekr", "ZX",
+            "Амберавто", "Аурус", "ВАЗ (LADA)", "ГАЗ", "ЗАЗ", "ЗИЛ", "ИЖ",
+            "КАМАЗ", "ЛуАЗ", "Москвич", "ТагАЗ", "УАЗ"
         ]
-        vehicle_make = st.selectbox("Марка и модель автомобиля", vehicle_options)
+        vehicle_brands = sorted(set(brand for brand in vehicle_brands if brand), key=str.casefold)
+        vehicle_make = st.selectbox("Марка автомобиля", vehicle_brands)
         vehicle_color = st.text_input("Цвет автомобиля", placeholder="Например, белый", max_chars=30)
         st.markdown("**Государственный номер**")
-        plate_letters = list("АВЕКМНОРСТУХ")
-        plate_regions = ["01","02","102","702","03","04","05","06","07","08","09","10","11","12","13","113","14","15","16","116","716","17","18","19","20","21","121","22","23","93","123","24","84","88","124","25","125","26","126","27","28","29","30","31","32","33","34","134","35","36","136","37","38","138","39","40","41","42","142","43","44","45","46","47","48","49","50","90","150","750","51","52","152","53","54","154","55","56","57","58","59","159","60","61","761","62","63","163","64","164","65","66","96","196","67","68","69","70","71","72","73","173","74","174","75","76","77","97","99","177","197","199","777","799","78","98","178","198","79","80","81","82","83","84","85","86","186","87","89","90","91","92","94","95"]
-        p1, p2, p3, p4 = st.columns([1, 1.4, 1.4, 1.2])
-        with p1:
-            plate_letter_1 = st.selectbox("Буква", plate_letters, key="plate_letter_1")
-        with p2:
-            plate_digits = st.selectbox("3 цифры", [f"{n:03d}" for n in range(1000)], index=123, key="plate_digits")
-        with p3:
-            plate_letters_2 = st.selectbox("2 буквы", ["".join((a,b)) for a in plate_letters for b in plate_letters], key="plate_letters_2")
-        with p4:
-            plate_region = st.selectbox("Регион", plate_regions, index=plate_regions.index("161") if "161" in plate_regions else 0, key="plate_region")
-        vehicle_plate = f"{plate_letter_1}{plate_digits}{plate_letters_2}{plate_region}"
+        st.caption("Введите номер самостоятельно: одна разрешённая буква, три цифры, две разрешённые буквы и код региона (2 или 3 цифры). Например: А123ВС161.")
+        vehicle_plate = st.text_input(
+            "Номер автомобиля",
+            key="vehicle_plate_input",
+            max_chars=9,
+            placeholder="А123ВС161",
+            help="Формат РФ: А 123 ВС 161. Допустимые буквы: А, В, Е, К, М, Н, О, Р, С, Т, У, Х.",
+            on_change=normalize_plate_input,
+        ).upper()
         free_seats = st.slider("Количество свободных мест", min_value=1, max_value=4, value=3)
         # Не отключаем кнопку по значениям полей формы: Streamlit передаёт их
         # на сервер только при submit, поэтому такая проверка до отправки
@@ -953,11 +997,11 @@ def render_driver_page() -> None:
     if submitted:
         missing_fields = []
         if not vehicle_make.strip():
-            missing_fields.append("марку и модель автомобиля")
+            missing_fields.append("марку автомобиля")
         if not vehicle_color.strip():
             missing_fields.append("цвет автомобиля")
-        if not vehicle_plate.strip() or len(plate_digits) != 3 or not plate_digits.isdigit():
-            missing_fields.append("государственный номер (три цифры в цифровой части)")
+        if not valid_russian_plate(vehicle_plate):
+            missing_fields.append("государственный номер в формате А123ВС161 (2 или 3 цифры региона)")
         if missing_fields:
             st.error("Заполните обязательные поля: " + ", ".join(missing_fields) + ".")
         elif gps_coords is None:
