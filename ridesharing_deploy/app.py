@@ -951,6 +951,18 @@ def render_driver_page() -> None:
         else:
             st.info("Нажмите кнопку определения местоположения в виджете выше и разрешите браузеру доступ к геолокации. Для этого сайт должен открываться по HTTPS.")
 
+    # Поле номера размещено вне st.form: Streamlit запрещает callbacks
+    # (on_change) у виджетов внутри формы. Так фильтрация работает при вводе.
+    vehicle_plate = st.text_input(
+        "Государственный номер",
+        key="vehicle_plate_input",
+        max_chars=9,
+        placeholder="А123ВС161",
+        help="Введите номер вручную: буква, три цифры, две буквы и код региона (2 или 3 цифры). Разрешённые буквы: А, В, Е, К, М, Н, О, Р, С, Т, У, Х.",
+        on_change=normalize_plate_input,
+    )
+    vehicle_plate = str(vehicle_plate).upper().replace("Ё", "Е")
+
     with st.form("create_request_form", clear_on_submit=False):
         destination = st.selectbox("Куда едете?", DESTINATIONS, format_func=destination_label)
         vehicle_brands = [
@@ -978,16 +990,6 @@ def render_driver_page() -> None:
         vehicle_brands = sorted(set(brand for brand in vehicle_brands if brand), key=str.casefold)
         vehicle_make = st.selectbox("Марка автомобиля", vehicle_brands)
         vehicle_color = st.text_input("Цвет автомобиля", placeholder="Например, белый", max_chars=30)
-        st.markdown("**Государственный номер**")
-        st.caption("Введите номер самостоятельно: одна разрешённая буква, три цифры, две разрешённые буквы и код региона (2 или 3 цифры). Например: А123ВС161.")
-        vehicle_plate = st.text_input(
-            "Номер автомобиля",
-            key="vehicle_plate_input",
-            max_chars=9,
-            placeholder="А123ВС161",
-            help="Формат РФ: А 123 ВС 161. Допустимые буквы: А, В, Е, К, М, Н, О, Р, С, Т, У, Х.",
-            on_change=normalize_plate_input,
-        ).upper()
         free_seats = st.slider("Количество свободных мест", min_value=1, max_value=4, value=3)
         # Не отключаем кнопку по значениям полей формы: Streamlit передаёт их
         # на сервер только при submit, поэтому такая проверка до отправки
