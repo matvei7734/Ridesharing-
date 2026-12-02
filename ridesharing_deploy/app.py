@@ -284,6 +284,13 @@ def apply_auth_session(auth_data: Dict, cookies) -> None:
     st.session_state.authenticated = True
     st.session_state.current_user_id = str(user["id"])
     st.session_state.auth_email = user.get("email", "")
+    metadata = user.get("user_metadata") or {}
+    metadata_name = str(metadata.get("display_name", "")).strip()[:40]
+    profiles = st.session_state.get("user_profiles", {})
+    if metadata_name and not str(profiles.get(str(user["id"]), "")).strip():
+        profiles[str(user["id"])] = metadata_name
+        st.session_state.user_profiles = profiles
+        save_shared_data()
     cookies.set(AUTH_COOKIE_NAME, refresh_token, max_age=60 * 60 * 24 * 30, path="/", secure=True, same_site="Lax")
 
 
@@ -307,11 +314,16 @@ def render_auth_gate(cookies) -> bool:
     st.caption("Войдите в аккаунт или зарегистрируйтесь. Ваш аккаунт сохранится после обновления страницы.")
     mode = st.radio("Действие", ["Войти", "Регистрация"], horizontal=True, key="auth_mode")
     with st.form("account_auth_form"):
+        registration_name = ""
+        if mode == "Регистрация":
+            registration_name = st.text_input("Ваше имя", placeholder="Например, Алексей", max_chars=40)
         email = st.text_input("Электронная почта", placeholder="name@example.com")
         password = st.text_input("Пароль", type="password", placeholder="Не менее 6 символов")
         submitted = st.form_submit_button("Войти" if mode == "Войти" else "Создать аккаунт", use_container_width=True)
     if submitted:
-        if not email.strip() or not password:
+        if mode == "Регистрация" and not registration_name.strip():
+            st.error("Введите имя — оно будет отображаться в чате.")
+        elif not email.strip() or not password:
             st.error("Введите электронную почту и пароль.")
         elif len(password) < 6:
             st.error("Пароль должен содержать не менее 6 символов.")
@@ -321,7 +333,11 @@ def render_auth_gate(cookies) -> bool:
                     data = supabase_auth_request("token?grant_type=password", {"email": email.strip().lower(), "password": password})
                 else:
                     normalized_email = email.strip().lower()
-                    data = supabase_auth_request("signup", {"email": normalized_email, "password": password})
+                    data = supabase_auth_request("signup", {
+                        "email": normalized_email,
+                        "password": password,
+                        "data": {"display_name": registration_name.strip()[:40]},
+                    })
                     # Supabase Auth enforces one user per email. With email confirmations
                     # enabled, duplicate registrations can return an empty identities list.
                     identities = (data.get("user") or {}).get("identities")
@@ -910,29 +926,31 @@ def render_live_chat_section() -> None:
 RUSSIAN_PLATE_LETTERS = set("АВЕКМНОРСТУХ")
 
 
-def normalize_plate_part(key: str, kind: str) -> None:
-    """Фильтрует отдельную часть госномера по допустимым символам ГОСТ."""
-    import re
-    raw = str(st.session_state.get(key, "")).upper().replace("Ё", "Е")
-    # Поддерживаем латинские клавиши с визуально совпадающими русскими буквами.
+def normalize_plate_input() -> None:
+    """Очищает единое поле номера по позициям российского госномера."""
+    raw = str(st.session_state.get("driver_plate_input", "")).upper().replace("Ё", "Е").replace(" ", "").replace("-", "")
     lookalikes = {"A": "А", "B": "В", "E": "Е", "K": "К", "M": "М",
                   "H": "Н", "O": "О", "P": "Р", "C": "С", "T": "Т",
                   "Y": "У", "X": "Х"}
     raw = "".join(lookalikes.get(ch, ch) for ch in raw)
-    if kind == "letter":
-        allowed, limit = RUSSIAN_PLATE_LETTERS, 1
-    elif kind == "digits3":
-        allowed, limit = set("0123456789"), 3
-    elif kind == "letters2":
-        allowed, limit = RUSSIAN_PLATE_LETTERS, 2
-    else:  # код региона
-        allowed, limit = set("0123456789"), 3
-    st.session_state[key] = "".join(ch for ch in raw if ch in allowed)[:limit]
+    result = []
+    letter_positions = {0, 4, 5}
+    for ch in raw:
+        pos = len(result)
+        if pos >= 9:
+            break
+        if pos in letter_positions:
+            if ch in RUSSIAN_PLATE_LETTERS:
+                result.append(ch)
+        else:
+            if ch in "0123456789":
+                result.append(ch)
+    st.session_state["driver_plate_input"] = "".join(result)
 
 
 def current_plate_value() -> str:
-    return "".join(str(st.session_state.get(key, "")) for key in
-                   ("plate_letter", "plate_digits", "plate_letters", "plate_region"))
+    return str(st.session_state.get("driver_plate_input", ""))
+
 
 
 def valid_russian_plate(value: str) -> bool:
@@ -959,26 +977,20 @@ def render_driver_page() -> None:
         else:
             st.info("Нажмите кнопку определения местоположения в виджете выше и разрешите браузеру доступ к геолокации. Для этого сайт должен открываться по HTTPS.")
 
-    # Номер вводится четырьмя отдельными сегментами вне формы, поскольку
-    # Streamlit не поддерживает on_change у виджетов внутри st.form.
+    # Одно поле госномера: символы фильтруются по ожидаемой позиции при каждом изменении.
     st.markdown("**Государственный номер (формат РФ)**")
-    st.caption("Буква · три цифры · две буквы · код региона (2 или 3 цифры). В каждом поле разрешён только свой тип символов.")
-    plate_cols = st.columns([1, 2, 2, 2])
-    with plate_cols[0]:
-        st.text_input("Буква", key="plate_letter", max_chars=1, placeholder="А",
-                      on_change=normalize_plate_part, args=("plate_letter", "letter"))
-    with plate_cols[1]:
-        st.text_input("Три цифры", key="plate_digits", max_chars=3, placeholder="123",
-                      on_change=normalize_plate_part, args=("plate_digits", "digits3"))
-    with plate_cols[2]:
-        st.text_input("Две буквы", key="plate_letters", max_chars=2, placeholder="ВС",
-                      on_change=normalize_plate_part, args=("plate_letters", "letters2"))
-    with plate_cols[3]:
-        st.text_input("Регион", key="plate_region", max_chars=3, placeholder="161",
-                      on_change=normalize_plate_part, args=("plate_region", "region"))
+    st.caption("Введите номер одной строкой: буква, три цифры, две буквы и код региона. Недопустимые символы автоматически удаляются.")
+    st.text_input(
+        "Госномер",
+        key="driver_plate_input",
+        max_chars=9,
+        placeholder="А123ВС161",
+        on_change=normalize_plate_input,
+        label_visibility="collapsed",
+    )
     vehicle_plate = current_plate_value()
-    if vehicle_plate:
-        st.caption(f"Номер: **{vehicle_plate}**")
+    if vehicle_plate and not valid_russian_plate(vehicle_plate):
+        st.caption("Продолжите ввод номера в формате А123ВС161.")
 
     with st.form("create_request_form", clear_on_submit=False):
         destination = st.selectbox("Куда едете?", DESTINATIONS, format_func=destination_label)
@@ -1538,11 +1550,14 @@ def render_sidebar() -> None:
         profile_widget_key = f"profile_name_input_{st.session_state.current_user_id}"
         if profile_widget_key not in st.session_state:
             st.session_state[profile_widget_key] = st.session_state.user_profiles.get(st.session_state.current_user_id, "")
+        st.markdown("**Имя в профиле**")
+        st.caption("Это имя увидят другие участники в чате. Измените его здесь — сохранение произойдёт автоматически.")
         st.text_input(
-            "Как вас показывать в чате?",
+            "Имя для чата",
             key=profile_widget_key,
             placeholder="Например, Алексей",
             max_chars=40,
+            label_visibility="collapsed",
             on_change=save_current_user_profile,
             args=(st.session_state.current_user_id, profile_widget_key),
         )
