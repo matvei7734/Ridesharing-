@@ -910,21 +910,29 @@ def render_live_chat_section() -> None:
 RUSSIAN_PLATE_LETTERS = set("АВЕКМНОРСТУХ")
 
 
-def normalize_plate_input() -> None:
-    """Оставляет только допустимый символ для каждой позиции номера."""
-    raw = str(st.session_state.get("vehicle_plate_input", "")).upper().replace("Ё", "Е")
-    result = []
-    for char in raw:
-        pos = len(result)
-        if pos == 0 or 4 <= pos <= 5:
-            if char in RUSSIAN_PLATE_LETTERS:
-                result.append(char)
-        elif 1 <= pos <= 3 or pos >= 6:
-            if char.isdigit() and char.isascii():
-                result.append(char)
-        if len(result) >= 9:
-            break
-    st.session_state["vehicle_plate_input"] = "".join(result)
+def normalize_plate_part(key: str, kind: str) -> None:
+    """Фильтрует отдельную часть госномера по допустимым символам ГОСТ."""
+    import re
+    raw = str(st.session_state.get(key, "")).upper().replace("Ё", "Е")
+    # Поддерживаем латинские клавиши с визуально совпадающими русскими буквами.
+    lookalikes = {"A": "А", "B": "В", "E": "Е", "K": "К", "M": "М",
+                  "H": "Н", "O": "О", "P": "Р", "C": "С", "T": "Т",
+                  "Y": "У", "X": "Х"}
+    raw = "".join(lookalikes.get(ch, ch) for ch in raw)
+    if kind == "letter":
+        allowed, limit = RUSSIAN_PLATE_LETTERS, 1
+    elif kind == "digits3":
+        allowed, limit = set("0123456789"), 3
+    elif kind == "letters2":
+        allowed, limit = RUSSIAN_PLATE_LETTERS, 2
+    else:  # код региона
+        allowed, limit = set("0123456789"), 3
+    st.session_state[key] = "".join(ch for ch in raw if ch in allowed)[:limit]
+
+
+def current_plate_value() -> str:
+    return "".join(str(st.session_state.get(key, "")) for key in
+                   ("plate_letter", "plate_digits", "plate_letters", "plate_region"))
 
 
 def valid_russian_plate(value: str) -> bool:
@@ -951,17 +959,26 @@ def render_driver_page() -> None:
         else:
             st.info("Нажмите кнопку определения местоположения в виджете выше и разрешите браузеру доступ к геолокации. Для этого сайт должен открываться по HTTPS.")
 
-    # Поле номера размещено вне st.form: Streamlit запрещает callbacks
-    # (on_change) у виджетов внутри формы. Так фильтрация работает при вводе.
-    vehicle_plate = st.text_input(
-        "Государственный номер",
-        key="vehicle_plate_input",
-        max_chars=9,
-        placeholder="А123ВС161",
-        help="Введите номер вручную: буква, три цифры, две буквы и код региона (2 или 3 цифры). Разрешённые буквы: А, В, Е, К, М, Н, О, Р, С, Т, У, Х.",
-        on_change=normalize_plate_input,
-    )
-    vehicle_plate = str(vehicle_plate).upper().replace("Ё", "Е")
+    # Номер вводится четырьмя отдельными сегментами вне формы, поскольку
+    # Streamlit не поддерживает on_change у виджетов внутри st.form.
+    st.markdown("**Государственный номер (формат РФ)**")
+    st.caption("Буква · три цифры · две буквы · код региона (2 или 3 цифры). В каждом поле разрешён только свой тип символов.")
+    plate_cols = st.columns([1, 2, 2, 2])
+    with plate_cols[0]:
+        st.text_input("Буква", key="plate_letter", max_chars=1, placeholder="А",
+                      on_change=normalize_plate_part, args=("plate_letter", "letter"))
+    with plate_cols[1]:
+        st.text_input("Три цифры", key="plate_digits", max_chars=3, placeholder="123",
+                      on_change=normalize_plate_part, args=("plate_digits", "digits3"))
+    with plate_cols[2]:
+        st.text_input("Две буквы", key="plate_letters", max_chars=2, placeholder="ВС",
+                      on_change=normalize_plate_part, args=("plate_letters", "letters2"))
+    with plate_cols[3]:
+        st.text_input("Регион", key="plate_region", max_chars=3, placeholder="161",
+                      on_change=normalize_plate_part, args=("plate_region", "region"))
+    vehicle_plate = current_plate_value()
+    if vehicle_plate:
+        st.caption(f"Номер: **{vehicle_plate}**")
 
     with st.form("create_request_form", clear_on_submit=False):
         destination = st.selectbox("Куда едете?", DESTINATIONS, format_func=destination_label)
@@ -1003,7 +1020,7 @@ def render_driver_page() -> None:
         if not vehicle_color.strip():
             missing_fields.append("цвет автомобиля")
         if not valid_russian_plate(vehicle_plate):
-            missing_fields.append("государственный номер в формате А123ВС161 (2 или 3 цифры региона)")
+            missing_fields.append("государственный номер: заполните все четыре части (например, А / 123 / ВС / 161)")
         if missing_fields:
             st.error("Заполните обязательные поля: " + ", ".join(missing_fields) + ".")
         elif gps_coords is None:
