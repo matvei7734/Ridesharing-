@@ -30,6 +30,10 @@ except Exception:
 
 import streamlit as st
 try:
+    from streamlit_cookies_controller import CookieController
+except Exception:
+    CookieController = None
+try:
     from streamlit_geolocation import streamlit_geolocation
 except Exception:
     streamlit_geolocation = None
@@ -246,6 +250,89 @@ def refresh_shared_data() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Авторизация через Supabase Auth. Refresh-токен хранится в браузерной cookie.
+# ---------------------------------------------------------------------------
+
+AUTH_COOKIE_NAME = "ridesharing_refresh_token"
+
+
+def supabase_auth_request(endpoint: str, payload: Dict) -> Dict:
+    url, key = _supabase_settings()
+    if not url or not key or requests is None:
+        raise RuntimeError("Сервис авторизации недоступен. Проверьте подключение Supabase.")
+    response = requests.post(
+        f"{url}/auth/v1/{endpoint}",
+        headers={"apikey": key, "Content-Type": "application/json"},
+        json=payload,
+        timeout=15,
+    )
+    try:
+        body = response.json()
+    except Exception:
+        body = {}
+    if not response.ok:
+        message = body.get("msg") or body.get("message") or body.get("error_description") or body.get("error") or "Не удалось выполнить запрос."
+        raise ValueError(str(message))
+    return body
+
+
+def apply_auth_session(auth_data: Dict, cookies) -> None:
+    user = auth_data.get("user") or {}
+    refresh_token = auth_data.get("refresh_token")
+    if not user.get("id") or not refresh_token:
+        raise ValueError("Supabase не вернул сессию. Возможно, требуется подтвердить email.")
+    st.session_state.authenticated = True
+    st.session_state.current_user_id = str(user["id"])
+    st.session_state.auth_email = user.get("email", "")
+    cookies.set(AUTH_COOKIE_NAME, refresh_token, max_age=60 * 60 * 24 * 30, path="/", secure=True, same_site="Lax")
+
+
+def restore_auth_session(cookies) -> None:
+    if st.session_state.get("authenticated"):
+        return
+    token = cookies.get(AUTH_COOKIE_NAME)
+    if not token:
+        return
+    try:
+        data = supabase_auth_request("token?grant_type=refresh_token", {"refresh_token": token})
+        apply_auth_session(data, cookies)
+    except Exception:
+        st.session_state.authenticated = False
+
+
+def render_auth_gate(cookies) -> bool:
+    if st.session_state.get("authenticated"):
+        return True
+    st.subheader("Вход в Ride Sharing")
+    st.caption("Войдите в аккаунт или зарегистрируйтесь. Ваш аккаунт сохранится после обновления страницы.")
+    mode = st.radio("Действие", ["Войти", "Регистрация"], horizontal=True, key="auth_mode")
+    with st.form("account_auth_form"):
+        email = st.text_input("Электронная почта", placeholder="name@example.com")
+        password = st.text_input("Пароль", type="password", placeholder="Не менее 6 символов")
+        submitted = st.form_submit_button("Войти" if mode == "Войти" else "Создать аккаунт", use_container_width=True)
+    if submitted:
+        if not email.strip() or not password:
+            st.error("Введите электронную почту и пароль.")
+        elif len(password) < 6:
+            st.error("Пароль должен содержать не менее 6 символов.")
+        else:
+            try:
+                if mode == "Войти":
+                    data = supabase_auth_request("token?grant_type=password", {"email": email.strip(), "password": password})
+                else:
+                    data = supabase_auth_request("signup", {"email": email.strip(), "password": password})
+                    if not data.get("refresh_token"):
+                        st.success("Аккаунт создан. Подтвердите email по ссылке из письма, затем войдите.")
+                        return False
+                apply_auth_session(data, cookies)
+                st.session_state.current_role = None
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Не удалось выполнить вход: {exc}")
+    return False
+
+
+# ---------------------------------------------------------------------------
 # 2. Начальная настройка состояния сессии
 # ---------------------------------------------------------------------------
 
@@ -269,6 +356,8 @@ def initialize_state() -> None:
         "active_requests": [],
         "next_request_id": 1,
         "current_user_id": persistent_id,
+        "authenticated": False,
+        "auth_email": "",
         "current_role": persistent_role,
         "target_university": DESTINATIONS[0],
         "chats": {},
@@ -830,9 +919,31 @@ def render_driver_page() -> None:
 
     with st.form("create_request_form", clear_on_submit=False):
         destination = st.selectbox("Куда едете?", DESTINATIONS, format_func=destination_label)
-        vehicle_make = st.text_input("Марка и модель автомобиля", placeholder="Например, Toyota Camry", max_chars=50)
+        vehicle_options = [
+            "LADA Granta", "LADA Vesta", "LADA Priora", "LADA Kalina",
+            "Toyota Camry", "Toyota Corolla", "Toyota RAV4", "Toyota Land Cruiser",
+            "Hyundai Solaris", "Hyundai Elantra", "Hyundai Creta", "Kia Rio",
+            "Kia Ceed", "Kia Sportage", "Volkswagen Polo", "Volkswagen Passat",
+            "Volkswagen Tiguan", "Skoda Octavia", "Skoda Rapid", "Renault Logan",
+            "Renault Duster", "Nissan Almera", "Nissan Qashqai", "Ford Focus",
+            "Chevrolet Cruze", "BMW 3 серии", "BMW 5 серии", "Mercedes-Benz C-класс",
+            "Mercedes-Benz E-класс", "Audi A3", "Audi A4", "Другой автомобиль",
+        ]
+        vehicle_make = st.selectbox("Марка и модель автомобиля", vehicle_options)
         vehicle_color = st.text_input("Цвет автомобиля", placeholder="Например, белый", max_chars=30)
-        vehicle_plate = st.text_input("Государственный номер", placeholder="А123ВС 161", max_chars=15)
+        st.markdown("**Государственный номер**")
+        plate_letters = list("АВЕКМНОРСТУХ")
+        plate_regions = ["01","02","102","702","03","04","05","06","07","08","09","10","11","12","13","113","14","15","16","116","716","17","18","19","20","21","121","22","23","93","123","24","84","88","124","25","125","26","126","27","28","29","30","31","32","33","34","134","35","36","136","37","38","138","39","40","41","42","142","43","44","45","46","47","48","49","50","90","150","750","51","52","152","53","54","154","55","56","57","58","59","159","60","61","761","62","63","163","64","164","65","66","96","196","67","68","69","70","71","72","73","173","74","174","75","76","77","97","99","177","197","199","777","799","78","98","178","198","79","80","81","82","83","84","85","86","186","87","89","90","91","92","94","95"]
+        p1, p2, p3, p4 = st.columns([1, 1.4, 1.4, 1.2])
+        with p1:
+            plate_letter_1 = st.selectbox("Буква", plate_letters, key="plate_letter_1")
+        with p2:
+            plate_digits = st.selectbox("3 цифры", [f"{n:03d}" for n in range(1000)], index=123, key="plate_digits")
+        with p3:
+            plate_letters_2 = st.selectbox("2 буквы", ["".join((a,b)) for a in plate_letters for b in plate_letters], key="plate_letters_2")
+        with p4:
+            plate_region = st.selectbox("Регион", plate_regions, index=plate_regions.index("161") if "161" in plate_regions else 0, key="plate_region")
+        vehicle_plate = f"{plate_letter_1}{plate_digits}{plate_letters_2}{plate_region}"
         free_seats = st.slider("Количество свободных мест", min_value=1, max_value=4, value=3)
         # Не отключаем кнопку по значениям полей формы: Streamlit передаёт их
         # на сервер только при submit, поэтому такая проверка до отправки
@@ -845,8 +956,8 @@ def render_driver_page() -> None:
             missing_fields.append("марку и модель автомобиля")
         if not vehicle_color.strip():
             missing_fields.append("цвет автомобиля")
-        if not vehicle_plate.strip():
-            missing_fields.append("государственный номер")
+        if not vehicle_plate.strip() or len(plate_digits) != 3 or not plate_digits.isdigit():
+            missing_fields.append("государственный номер (три цифры в цифровой части)")
         if missing_fields:
             st.error("Заполните обязательные поля: " + ", ".join(missing_fields) + ".")
         elif gps_coords is None:
@@ -1368,6 +1479,14 @@ def render_sidebar() -> None:
         )
         if st.session_state.current_user_id not in st.session_state.user_profiles:
             st.caption("Укажите имя — оно будет видно собеседнику вместо ID.")
+        if st.button("Выйти из аккаунта", use_container_width=True):
+            st.session_state.authenticated = False
+            st.session_state.current_role = None
+            try:
+                st.session_state.cookie_controller.remove(AUTH_COOKIE_NAME)
+            except Exception:
+                pass
+            st.rerun()
         if st.button("Сменить пользователя", use_container_width=True):
             st.session_state.current_user_id = create_user_id()
             st.session_state.current_role = None
@@ -1389,10 +1508,17 @@ def main() -> None:
     )
     inject_brand_styles()
     initialize_state()
+    if CookieController is None:
+        st.error("Не установлен модуль cookies. Обновите зависимости приложения.")
+        return
+    cookies = CookieController(key="ridesharing_auth_cookie")
+    st.session_state.cookie_controller = cookies
+    restore_auth_session(cookies)
+    render_brand_header()
+    if not render_auth_gate(cookies):
+        return
     refresh_shared_data()
     render_sidebar()
-
-    render_brand_header()
 
     if st.session_state.current_role is None:
         st.subheader("Выберите роль")
