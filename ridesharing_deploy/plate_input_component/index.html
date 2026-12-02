@@ -32,6 +32,28 @@
   const latin = {A:"А",B:"В",E:"Е",K:"К",M:"М",H:"Н",O:"О",P:"Р",C:"С",T:"Т",Y:"У",X:"Х"};
   let lastSent = "";
   let applyingRender = false;
+  let sendTimer = null;
+  let pendingValue = null;
+
+  // Не отправляем значение в Streamlit на каждое нажатие клавиши:
+  // ждём короткую паузу в наборе, а при потере фокуса отправляем сразу.
+  function flushValue() {
+    if (sendTimer !== null) {
+      clearTimeout(sendTimer);
+      sendTimer = null;
+    }
+    if (pendingValue !== null) {
+      const value = pendingValue;
+      pendingValue = null;
+      sendValue(value);
+    }
+  }
+
+  function scheduleValue(value) {
+    pendingValue = value;
+    if (sendTimer !== null) clearTimeout(sendTimer);
+    sendTimer = setTimeout(flushValue, 500);
+  }
 
   function clean(raw) {
     raw = String(raw || "").toUpperCase().replace(/Ё/g, "Е");
@@ -73,7 +95,16 @@
     }
     hint.textContent = cleaned.length === 9 ? "Номер введён — формат проверяется при отправке" :
       `Введено символов: ${cleaned.length}/9`;
-    sendValue(cleaned);
+    scheduleValue(cleaned);
+  });
+
+  input.addEventListener("blur", flushValue);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      flushValue();
+      input.blur();
+    }
   });
 
   window.addEventListener("message", (event) => {
@@ -81,7 +112,7 @@
     if (data.type === "streamlit:render") {
       const args = data.args || {};
       const value = clean(args.value || "");
-      if (input.value !== value) {
+      if (document.activeElement !== input && input.value !== value) {
         applyingRender = true;
         input.value = value;
         lastSent = value;
