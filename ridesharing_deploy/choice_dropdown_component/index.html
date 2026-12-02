@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin:0; padding:0; background:transparent; font-family:Arial,sans-serif; }
+  .wrap { width:100%; }
+  select {
+    box-sizing:border-box; width:100%; min-height:48px; padding:10px 42px 10px 14px;
+    border:1px solid #cbd5e1; border-radius:10px; background:#fff; color:#17212b;
+    font-size:16px; line-height:1.35; appearance:auto; -webkit-appearance:menulist;
+  }
+  select:focus { outline:2px solid #1685ed; outline-offset:1px; }
+</style>
+</head>
+<body>
+<div class="wrap"><select id="choice" aria-label="Выберите вариант"></select></div>
+<script>
+(() => {
+  const select = document.getElementById("choice");
+  let lastSent = null;
+  function send(value) {
+    if (value === lastSent) return;
+    lastSent = value;
+    window.parent.postMessage({
+      isStreamlitMessage:true, type:"streamlit:setComponentValue", value:value
+    }, "*");
+  }
+  select.addEventListener("change", () => send(select.value));
+  window.addEventListener("message", (event) => {
+    const data = event.data || {};
+    if (data.type !== "streamlit:render") return;
+    const args = data.args || {};
+    const options = Array.isArray(args.options) ? args.options : [];
+    const selected = args.value == null ? "" : String(args.value);
+    const signature = JSON.stringify(options);
+    if (select.dataset.signature !== signature) {
+      select.innerHTML = "";
+      for (const item of options) {
+        const option = document.createElement("option");
+        option.value = String(item.value);
+        option.textContent = String(item.label);
+        select.appendChild(option);
+      }
+      select.dataset.signature = signature;
+    }
+    if (selected && [...select.options].some(o => o.value === selected)) {
+      select.value = selected;
+      lastSent = selected;
+    }
+  });
+  window.parent.postMessage({
+    isStreamlitMessage:true, type:"streamlit:componentReady", apiVersion:1
+  }, "*");
+  window.parent.postMessage({
+    isStreamlitMessage:true, type:"streamlit:setFrameHeight", height:52
+  }, "*");
+})();
+</script>
+</body>
+</html>

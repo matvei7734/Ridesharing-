@@ -36,6 +36,10 @@ _plate_component = components.declare_component(
     "russian_plate_input",
     path=str(Path(__file__).parent / "plate_input_component"),
 )
+_choice_component = components.declare_component(
+    "native_choice_dropdown",
+    path=str(Path(__file__).parent / "choice_dropdown_component"),
+)
 try:
     from streamlit_cookies_controller import CookieController
 except Exception:
@@ -1019,39 +1023,70 @@ def render_driver_page() -> None:
     if has_active_driver_request:
         st.warning("У вас уже есть активная заявка. Закройте её в разделе «Ваши заявки», чтобы создать новую.")
 
+
+    # Нативные выпадающие списки открывают системный список выбора,
+    # не вызывая текстовую клавиатуру на мобильных устройствах.
+    vehicle_brands = [
+        "Acura", "Aixam", "Alfa Romeo", "Alpina", "Aston Martin", "Audi",
+        "BAIC", "BAW", "Bentley", "BMW", "Brilliance", "Bugatti", "Buick", "BYD",
+        "Cadillac", "Changan", "Chery", "Chevrolet", "Chrysler", "Citroën",
+        "Dacia", "Daewoo", "Daihatsu", "Datsun", "Dodge", "Dongfeng", "DS Automobiles",
+        "Exeed", "FAW", "Ferrari", "Fiat", "Fisker", "Ford", "Foton",
+        "GAC", "Geely", "Genesis", "GMC", "Great Wall", "Haval", "Honda",
+        "Hongqi", "Hummer", "Hyundai", "Infiniti", "Isuzu", "JAC", "Jaecoo",
+        "Jaguar", "Jeep", "Jetour", "Jetta", "Kaiyi", "Kia", "Lamborghini",
+        "Lancia", "Land Rover", "Leapmotor", "Lexus", "Lifan", "Lincoln",
+        "Lotus", "Lucid", "Luxgen", "Lynk & Co", "Maserati", "Maybach",
+        "Mazda", "McLaren", "Mercedes-Benz", "Mercury", "MG", "MINI",
+        "Mitsubishi", " Москвич".strip(), "NIO", "Nissan", "Oldsmobile",
+        "Opel", "Ora", "Oting", "Peugeot", "Plymouth", "Polestar", "Pontiac",
+        "Porsche", "Proton", "RAM", "Ravon", "Renault", "Rimac", "Rivian",
+        "Roewe", "Rolls-Royce", "Rover", "Saab", "Saturn", "Scion", "SEAT",
+        "Seres", "Skoda", "Smart", "Soueast", "SsangYong", "Subaru", "Suzuki",
+        "Tank", "Tesla", "Tianye", "Toyota", "Vauxhall", "Volkswagen", "Volvo",
+        "Voyah", "Wey", "Xiaomi", "Xpeng", "Zeekr", "ZX",
+        "Амберавто", "Аурус", "ВАЗ (LADA)", "ГАЗ", "ЗАЗ", "ЗИЛ", "ИЖ",
+        "КАМАЗ", "ЛуАЗ", "Москвич", "ТагАЗ", "УАЗ"
+    ]
+    vehicle_brands = sorted(set(brand for brand in vehicle_brands if brand), key=str.casefold)
+    vehicle_colors = [
+        "Выберите цвет", "Белый", "Чёрный", "Серебристый", "Серый", "Красный",
+        "Синий", "Голубой", "Зелёный", "Жёлтый", "Оранжевый", "Коричневый",
+        "Бежевый", "Бордовый", "Фиолетовый", "Розовый", "Золотой",
+        "Тёмно-синий", "Тёмно-зелёный", "Двухцветный", "Другой"
+    ]
+
+    st.markdown("**Куда едете?**")
+    destination = _choice_component(
+        label="Куда едете?",
+        options=[{"value": item, "label": destination_label(item)} for item in DESTINATIONS],
+        value=st.session_state.get("driver_destination", DESTINATIONS[0]),
+        key="destination_native_choice",
+        default=st.session_state.get("driver_destination", DESTINATIONS[0]),
+    )
+    st.session_state["driver_destination"] = destination or DESTINATIONS[0]
+
+    st.markdown("**Марка автомобиля**")
+    vehicle_make = _choice_component(
+        label="Марка автомобиля",
+        options=[{"value": item, "label": item} for item in vehicle_brands],
+        value=st.session_state.get("driver_vehicle_make", vehicle_brands[0]),
+        key="vehicle_make_native_choice",
+        default=st.session_state.get("driver_vehicle_make", vehicle_brands[0]),
+    )
+    st.session_state["driver_vehicle_make"] = vehicle_make or vehicle_brands[0]
+
+    st.markdown("**Цвет автомобиля**")
+    vehicle_color = _choice_component(
+        label="Цвет автомобиля",
+        options=[{"value": item, "label": item} for item in vehicle_colors],
+        value=st.session_state.get("driver_vehicle_color", vehicle_colors[0]),
+        key="vehicle_color_native_choice",
+        default=st.session_state.get("driver_vehicle_color", vehicle_colors[0]),
+    )
+    st.session_state["driver_vehicle_color"] = vehicle_color or vehicle_colors[0]
+
     with st.form("create_request_form", clear_on_submit=False):
-        destination = st.selectbox("Куда едете?", DESTINATIONS, format_func=destination_label)
-        vehicle_brands = [
-            "Acura", "Aixam", "Alfa Romeo", "Alpina", "Aston Martin", "Audi",
-            "BAIC", "BAW", "Bentley", "BMW", "Brilliance", "Bugatti", "Buick", "BYD",
-            "Cadillac", "Changan", "Chery", "Chevrolet", "Chrysler", "Citroën",
-            "Dacia", "Daewoo", "Daihatsu", "Datsun", "Dodge", "Dongfeng", "DS Automobiles",
-            "Exeed", "FAW", "Ferrari", "Fiat", "Fisker", "Ford", "Foton",
-            "GAC", "Geely", "Genesis", "GMC", "Great Wall", "Haval", "Honda",
-            "Hongqi", "Hummer", "Hyundai", "Infiniti", "Isuzu", "JAC", "Jaecoo",
-            "Jaguar", "Jeep", "Jetour", "Jetta", "Kaiyi", "Kia", "Lamborghini",
-            "Lancia", "Land Rover", "Leapmotor", "Lexus", "Lifan", "Lincoln",
-            "Lotus", "Lucid", "Luxgen", "Lynk & Co", "Maserati", "Maybach",
-            "Mazda", "McLaren", "Mercedes-Benz", "Mercury", "MG", "MINI",
-            "Mitsubishi", " Москвич".strip(), "NIO", "Nissan", "Oldsmobile",
-            "Opel", "Ora", "Oting", "Peugeot", "Plymouth", "Polestar", "Pontiac",
-            "Porsche", "Proton", "RAM", "Ravon", "Renault", "Rimac", "Rivian",
-            "Roewe", "Rolls-Royce", "Rover", "Saab", "Saturn", "Scion", "SEAT",
-            "Seres", "Skoda", "Smart", "Soueast", "SsangYong", "Subaru", "Suzuki",
-            "Tank", "Tesla", "Tianye", "Toyota", "Vauxhall", "Volkswagen", "Volvo",
-            "Voyah", "Wey", "Xiaomi", "Xpeng", "Zeekr", "ZX",
-            "Амберавто", "Аурус", "ВАЗ (LADA)", "ГАЗ", "ЗАЗ", "ЗИЛ", "ИЖ",
-            "КАМАЗ", "ЛуАЗ", "Москвич", "ТагАЗ", "УАЗ"
-        ]
-        vehicle_brands = sorted(set(brand for brand in vehicle_brands if brand), key=str.casefold)
-        vehicle_make = st.selectbox("Марка автомобиля", vehicle_brands)
-        vehicle_colors = [
-            "Выберите цвет", "Белый", "Чёрный", "Серебристый", "Серый", "Красный",
-            "Синий", "Голубой", "Зелёный", "Жёлтый", "Оранжевый", "Коричневый",
-            "Бежевый", "Бордовый", "Фиолетовый", "Розовый", "Золотой",
-            "Тёмно-синий", "Тёмно-зелёный", "Двухцветный", "Другой"
-        ]
-        vehicle_color = st.selectbox("Цвет автомобиля", vehicle_colors, index=0, key="vehicle_color_select")
         free_seats = st.slider("Количество свободных мест", min_value=1, max_value=4, value=3)
         # Не отключаем кнопку по значениям полей формы: Streamlit передаёт их
         # на сервер только при submit, поэтому такая проверка до отправки
