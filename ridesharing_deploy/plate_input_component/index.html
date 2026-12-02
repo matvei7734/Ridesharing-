@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin:0; padding:0; background:transparent; font-family:Arial,sans-serif; }
+  .wrap { width:100%; }
+  input {
+    box-sizing:border-box; width:100%; height:58px; padding:0 16px;
+    border:2px solid #d5dce5; border-radius:12px; background:#fff;
+    color:#15202b; font-size:18px; font-weight:600; letter-spacing:1px;
+    outline:none;
+  }
+  input:focus { border-color:#1685ed; box-shadow:0 0 0 2px rgba(22,133,237,.15); }
+  input::placeholder { color:#8a929b; font-weight:400; letter-spacing:0; }
+  .hint { margin:5px 2px 0; color:#dcecff; font-size:12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <input id="plate" type="text" autocomplete="off" autocapitalize="characters"
+    spellcheck="false" maxlength="9" placeholder="А123ВС161"
+    aria-label="Государственный номер автомобиля">
+  <div class="hint" id="hint">А • 123 • ВС • 161</div>
+</div>
+<script>
+(() => {
+  const input = document.getElementById("plate");
+  const hint = document.getElementById("hint");
+  const allowedLetters = new Set("АВЕКМНОРСТУХ".split(""));
+  const latin = {A:"А",B:"В",E:"Е",K:"К",M:"М",H:"Н",O:"О",P:"Р",C:"С",T:"Т",Y:"У",X:"Х"};
+  let lastSent = "";
+  let applyingRender = false;
+
+  function clean(raw) {
+    raw = String(raw || "").toUpperCase().replace(/Ё/g, "Е");
+    let out = "";
+    for (const original of raw) {
+      const ch = latin[original] || original;
+      const pos = out.length;
+      if (pos >= 9) break;
+      const isLetterPosition = (pos === 0 || pos === 4 || pos === 5);
+      if (isLetterPosition) {
+        if (allowedLetters.has(ch)) out += ch;
+      } else if (pos >= 1 && pos <= 3 || pos >= 6 && pos <= 8) {
+        if (ch >= "0" && ch <= "9") out += ch;
+      }
+    }
+    return out;
+  }
+
+  function sendValue(value) {
+    if (value === lastSent) return;
+    lastSent = value;
+    window.parent.postMessage({
+      isStreamlitMessage: true,
+      type: "streamlit:setComponentValue",
+      value: value
+    }, "*");
+  }
+
+  input.addEventListener("input", () => {
+    if (applyingRender) return;
+    const before = input.value;
+    const cursor = input.selectionStart || before.length;
+    const cleanedBeforeCursor = clean(before.slice(0, cursor));
+    const cleaned = clean(before);
+    if (cleaned !== before) {
+      input.value = cleaned;
+      const nextCursor = Math.min(cleanedBeforeCursor.length, cleaned.length);
+      input.setSelectionRange(nextCursor, nextCursor);
+    }
+    hint.textContent = cleaned.length === 9 ? "Номер введён — формат проверяется при отправке" :
+      `Введено символов: ${cleaned.length}/9`;
+    sendValue(cleaned);
+  });
+
+  window.addEventListener("message", (event) => {
+    const data = event.data || {};
+    if (data.type === "streamlit:render") {
+      const args = data.args || {};
+      const value = clean(args.value || "");
+      if (input.value !== value) {
+        applyingRender = true;
+        input.value = value;
+        lastSent = value;
+        applyingRender = false;
+      }
+      hint.textContent = value.length === 9 ? "Номер введён — формат проверяется при отправке" :
+        `Введено символов: ${value.length}/9`;
+    }
+  });
+
+  window.parent.postMessage({
+    isStreamlitMessage: true,
+    type: "streamlit:componentReady",
+    apiVersion: 1
+  }, "*");
+  window.parent.postMessage({
+    isStreamlitMessage: true,
+    type: "streamlit:setFrameHeight",
+    height: 82
+  }, "*");
+})();
+</script>
+</body>
+</html>

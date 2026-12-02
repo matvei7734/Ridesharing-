@@ -29,6 +29,13 @@ except Exception:
     pass
 
 import streamlit as st
+import streamlit.components.v1 as components
+
+# Однострочный ввод госномера с фильтрацией каждого символа прямо в браузере.
+_plate_component = components.declare_component(
+    "russian_plate_input",
+    path=str(Path(__file__).parent / "plate_input_component"),
+)
 try:
     from streamlit_cookies_controller import CookieController
 except Exception:
@@ -80,7 +87,7 @@ def destination_label(destination: str) -> str:
     labels = {
         "Гагарина": "Гагарина — ДГТУ",
         "Проспект Мира": "Проспект Мира",
-        "Социалка": "Социалка — ул. Социалистическая",
+        "Социалка": "Социалка",
         "Страна Советов": "Страна Советов",
         "Шаповалова": "Шаповалова",
     }
@@ -446,6 +453,16 @@ def create_request(
     vehicle_plate: str,
 ) -> Dict:
     """Создаёт заявку водителя, сохраняет её в session_state и возвращает."""
+    existing_active = [
+        item for item in st.session_state.active_requests
+        if str(item.get("driver_id")) == str(driver_id)
+        and not item.get("closed", False)
+        and not is_request_expired(item)
+    ]
+    if existing_active:
+        raise ValueError("У вас уже есть активная заявка. Сначала закройте её, затем сможете создать новую.")
+    if not valid_russian_plate(vehicle_plate):
+        raise ValueError("Госномер не соответствует формату РФ: А123ВС161.")
     request_id = st.session_state.next_request_id
     st.session_state.next_request_id += 1
 
@@ -977,20 +994,30 @@ def render_driver_page() -> None:
         else:
             st.info("Нажмите кнопку определения местоположения в виджете выше и разрешите браузеру доступ к геолокации. Для этого сайт должен открываться по HTTPS.")
 
-    # Одно поле госномера: символы фильтруются по ожидаемой позиции при каждом изменении.
+    # Одно поле госномера. Клиентский компонент фильтрует каждый вводимый символ
+    # сразу, не дожидаясь Enter или потери фокуса.
     st.markdown("**Государственный номер (формат РФ)**")
-    st.caption("Введите номер одной строкой: буква, три цифры, две буквы и код региона. Недопустимые символы автоматически удаляются.")
-    st.text_input(
-        "Госномер",
-        key="driver_plate_input",
-        max_chars=9,
-        placeholder="А123ВС161",
-        on_change=normalize_plate_input,
-        label_visibility="collapsed",
+    st.caption("Одна строка: буква, три цифры, две буквы и код региона (2–3 цифры). Неподходящие символы не вводятся.")
+    component_value = _plate_component(
+        value=str(st.session_state.get("driver_plate_input", "")),
+        key="driver_plate_widget",
+        default="",
     )
+    if component_value is not None:
+        st.session_state["driver_plate_input"] = str(component_value)
     vehicle_plate = current_plate_value()
     if vehicle_plate and not valid_russian_plate(vehicle_plate):
         st.caption("Продолжите ввод номера в формате А123ВС161.")
+
+    active_driver_requests = [
+        item for item in st.session_state.active_requests
+        if str(item.get("driver_id")) == str(st.session_state.current_user_id)
+        and not item.get("closed", False)
+        and not is_request_expired(item)
+    ]
+    has_active_driver_request = bool(active_driver_requests)
+    if has_active_driver_request:
+        st.warning("У вас уже есть активная заявка. Закройте её в разделе «Ваши заявки», чтобы создать новую.")
 
     with st.form("create_request_form", clear_on_submit=False):
         destination = st.selectbox("Куда едете?", DESTINATIONS, format_func=destination_label)
@@ -1029,7 +1056,7 @@ def render_driver_page() -> None:
         # Не отключаем кнопку по значениям полей формы: Streamlit передаёт их
         # на сервер только при submit, поэтому такая проверка до отправки
         # могла навсегда оставить кнопку неактивной.
-        submitted = st.form_submit_button("Создать заявку", use_container_width=True)
+        submitted = st.form_submit_button("Создать заявку", use_container_width=True, disabled=has_active_driver_request)
 
     if submitted:
         missing_fields = []
