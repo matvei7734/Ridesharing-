@@ -334,49 +334,6 @@ def restore_auth_session(cookies) -> None:
         st.session_state.authenticated = False
 
 
-def handle_email_confirmation_callback(cookies) -> bool:
-    """Обрабатывает возврат из письма Supabase и создаёт сессию после проверки ссылки."""
-    try:
-        params = st.query_params
-        token_hash = str(params.get("token_hash", "")).strip()
-        confirmation_type = str(params.get("type", "")).strip().lower()
-        auth_error = str(params.get("error_description", "") or params.get("error", "")).strip()
-    except Exception:
-        return False
-
-    if auth_error:
-        st.error(f"Не удалось подтвердить почту: {auth_error}")
-        return False
-    if not token_hash:
-        return False
-
-    if confirmation_type not in {"signup", "email"}:
-        st.error("Ссылка подтверждения имеет неверный тип или устарела. Запросите новое письмо.")
-        return False
-
-    try:
-        data = supabase_auth_request(
-            "verify",
-            {"type": "signup", "token_hash": token_hash},
-        )
-        apply_auth_session(data, cookies)
-        st.session_state.current_role = None
-        # Убираем одноразовый токен из адресной строки после успешной проверки.
-        for key in ("token_hash", "type", "error", "error_description", "error_code"):
-            try:
-                st.query_params.pop(key, None)
-            except Exception:
-                pass
-        st.session_state.email_confirmation_success = True
-        return True
-    except Exception as exc:
-        st.error(
-            "Не удалось подтвердить электронную почту. Возможно, ссылка уже использована "
-            f"или истёк срок её действия. Запросите новое письмо. Подробности: {exc}"
-        )
-        return False
-
-
 def render_auth_gate(cookies) -> bool:
     if st.session_state.get("authenticated"):
         return True
@@ -403,14 +360,11 @@ def render_auth_gate(cookies) -> bool:
                     data = supabase_auth_request("token?grant_type=password", {"email": email.strip().lower(), "password": password})
                 else:
                     normalized_email = email.strip().lower()
-                    data = supabase_auth_request(
-                        "signup?redirect_to=https%3A%2F%2Fnfvwqsszydzvyqcyldgwsw.streamlit.app",
-                        {
-                            "email": normalized_email,
-                            "password": password,
-                            "data": {"display_name": registration_name.strip()[:40]},
-                        },
-                    )
+                    data = supabase_auth_request("signup", {
+                        "email": normalized_email,
+                        "password": password,
+                        "data": {"display_name": registration_name.strip()[:40]},
+                    })
                     # Supabase Auth enforces one user per email. With email confirmations
                     # enabled, duplicate registrations can return an empty identities list.
                     identities = (data.get("user") or {}).get("identities")
@@ -1736,10 +1690,7 @@ def main() -> None:
         return
     cookies = CookieController(key="ridesharing_auth_cookie")
     st.session_state.cookie_controller = cookies
-    handle_email_confirmation_callback(cookies)
     restore_auth_session(cookies)
-    if st.session_state.pop("email_confirmation_success", False):
-        st.success("Электронная почта подтверждена! Вы вошли в Ride Sharing.")
     render_brand_header()
     if not render_auth_gate(cookies):
         return
