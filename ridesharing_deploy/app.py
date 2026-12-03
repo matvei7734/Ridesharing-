@@ -335,10 +335,74 @@ def restore_auth_session(cookies) -> None:
 
 
 def render_auth_gate(cookies) -> bool:
+    """Вход и регистрация с обязательным подтверждением email одноразовым кодом."""
     if st.session_state.get("authenticated"):
         return True
+
+    # Если регистрация уже начата, сначала показываем только экран подтверждения.
+    pending = st.session_state.get("pending_email_verification")
+    if pending:
+        st.subheader("Подтверждение электронной почты")
+        st.info(
+            f"Мы отправили шестизначный код на **{pending['email']}**. "
+            "Введите его ниже. Проверьте также папку «Спам»."
+        )
+        with st.form("email_otp_verify_form"):
+            otp = st.text_input(
+                "Шестизначный код",
+                max_chars=6,
+                placeholder="000000",
+                help="Введите 6 цифр из письма.",
+            )
+            verify_submitted = st.form_submit_button(
+                "Подтвердить почту",
+                use_container_width=True,
+            )
+
+        if verify_submitted:
+            code = str(otp).strip()
+            if len(code) != 6 or not code.isdigit():
+                st.error("Код должен состоять ровно из шести цифр.")
+            else:
+                try:
+                    data = supabase_auth_request(
+                        "verify",
+                        {
+                            "type": "signup",
+                            "email": pending["email"],
+                            "token": code,
+                        },
+                    )
+                    apply_auth_session(data, cookies)
+                    st.session_state.pending_email_verification = None
+                    st.session_state.current_role = None
+                    st.success("Электронная почта подтверждена. Добро пожаловать!")
+                    st.rerun()
+                except Exception:
+                    st.error(
+                        "Не удалось подтвердить код. Проверьте цифры и срок действия "
+                        "письма или запросите новый код."
+                    )
+
+        col_resend, col_cancel = st.columns(2)
+        with col_resend:
+            if st.button("Отправить код повторно", use_container_width=True):
+                try:
+                    supabase_auth_request(
+                        "resend",
+                        {"type": "signup", "email": pending["email"]},
+                    )
+                    st.success("Новый код отправлен. Проверьте почту.")
+                except Exception as exc:
+                    st.error(f"Не удалось отправить код: {exc}")
+        with col_cancel:
+            if st.button("Назад", use_container_width=True):
+                st.session_state.pending_email_verification = None
+                st.rerun()
+        return False
+
     st.subheader("Вход в Ride Sharing")
-    st.caption("Войдите в аккаунт или зарегистрируйтесь. Ваш аккаунт сохранится после обновления страницы.")
+    st.caption("Войдите в аккаунт или зарегистрируйтесь. Для новой регистрации потребуется подтвердить почту.")
     mode = st.radio("Действие", ["Войти", "Регистрация"], horizontal=True, key="auth_mode")
     with st.form("account_auth_form"):
         registration_name = ""
@@ -346,39 +410,72 @@ def render_auth_gate(cookies) -> bool:
             registration_name = st.text_input("Ваше имя", placeholder="Например, Алексей", max_chars=40)
         email = st.text_input("Электронная почта", placeholder="name@example.com")
         password = st.text_input("Пароль", type="password", placeholder="Не менее 6 символов")
-        submitted = st.form_submit_button("Войти" if mode == "Войти" else "Создать аккаунт", use_container_width=True)
+        submitted = st.form_submit_button(
+            "Войти" if mode == "Войти" else "Создать аккаунт",
+            use_container_width=True,
+        )
+
     if submitted:
+        normalized_email = email.strip().lower()
         if mode == "Регистрация" and not registration_name.strip():
             st.error("Введите имя — оно будет отображаться в чате.")
-        elif not email.strip() or not password:
+        elif not normalized_email or not password:
             st.error("Введите электронную почту и пароль.")
         elif len(password) < 6:
             st.error("Пароль должен содержать не менее 6 символов.")
         else:
             try:
                 if mode == "Войти":
-                    data = supabase_auth_request("token?grant_type=password", {"email": email.strip().lower(), "password": password})
+                    data = supabase_auth_request(
+                        "token?grant_type=password",
+                        {"email": normalized_email, "password": password},
+                    )
+                    apply_auth_session(data, cookies)
+                    st.session_state.current_role = None
+                    st.rerun()
                 else:
-                    normalized_email = email.strip().lower()
-                    data = supabase_auth_request("signup", {
-                        "email": normalized_email,
-                        "password": password,
-                        "data": {"display_name": registration_name.strip()[:40]},
-                    })
-                    # Supabase Auth enforces one user per email. With email confirmations
-                    # enabled, duplicate registrations can return an empty identities list.
-                    identities = (data.get("user") or {}).get("identities")
+                    data = supabase_auth_request(
+                        "signup",
+                        {
+                            "email": normalized_email,
+                            "password": password,
+                            "data": {"display_name": registration_name.strip()[:40]},
+                        },
+                    )
+                    user = data.get("user") or {}
+                    identities = user.get("identities")
                     if identities == []:
-                        st.error("На эту электронную почту уже зарегистрирован аккаунт. Войдите в него или восстановите пароль.")
+                        st.error(
+                            "На эту электронную почту уже зарегистрирован аккаунт. "
+                            "Войдите в него или восстановите пароль."
+                        )
                         return False
-                    if not data.get("refresh_token"):
-                        st.success("Если эта почта ещё не зарегистрирована, письмо для подтверждения отправлено. Проверьте входящие и папку «Спам».")
+
+                    # Не авторизуем пользователя по ответу signup: доступ только
+                    # после успешного /verify с одноразовым кодом.
+                    if data.get("refresh_token"):
+                        # Если подтверждение email отключено в Supabase, signup может
+                        # сразу вернуть сессию. Не пропускаем это незаметно.
+                        st.error(
+                            "Supabase вернул сессию без подтверждения почты. "
+                            "Включите Email confirmations в настройках Supabase Auth."
+                        )
                         return False
-                apply_auth_session(data, cookies)
-                st.session_state.current_role = None
-                st.rerun()
+
+                    st.session_state.pending_email_verification = {
+                        "email": normalized_email,
+                    }
+                    st.rerun()
             except Exception as exc:
-                st.error(f"Не удалось выполнить вход: {exc}")
+                message = str(exc)
+                lowered = message.lower()
+                if "already registered" in lowered or "already been registered" in lowered:
+                    st.error(
+                        "На эту электронную почту уже зарегистрирован аккаунт. "
+                        "Войдите в него или восстановите пароль."
+                    )
+                else:
+                    st.error(f"Не удалось выполнить операцию: {message}")
     return False
 
 
